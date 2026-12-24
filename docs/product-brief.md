@@ -13,6 +13,7 @@ Users who want to capture or record part of their work locally should have an op
 ## 3. Goals
 
 - One-click capture of a screen region, window or display.
+- Capture of content longer than the screen as one image.
 - Screen recording with system audio and/or microphone.
 - Local file storage only.
 - Clear, readable error messages.
@@ -32,6 +33,7 @@ Users who want to capture or record part of their work locally should have an op
 
 - Region (primary display), window and full-screen PNG capture, with a delay.
 - Preview and copy to the clipboard.
+- Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, slow-loading or exactly repeating content can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs.
 - Optional system audio in the recording (on by default).
 
@@ -44,6 +46,7 @@ Users who want to capture or record part of their work locally should have an op
 A Tauri 2 shell hosts a React + TypeScript interface. Rust code does the native work:
 
 - **Screenshots:** Windows GDI, and `PrintWindow` for windows. Windows Graphics Capture is not used.
+- **Scrolling capture:** GDI pictures of the chosen area between mouse-wheel input (`SendInput`), joined by comparing pixel rows (`scroll.rs`). No hooks, extensions or injection into other programs.
 - **Recording:** an external FFmpeg process (`gdigrab` input, H.264 output).
 - **Audio:** WASAPI (loopback for system audio) in shared mode, one thread per source, written as raw PCM to the app cache. Packet timestamps keep it on the clock. After Stop, FFmpeg aligns it with the first video frame and adds it as AAC without re-encoding the video.
 

@@ -4,13 +4,14 @@ A **local-only** screen capture and recording utility for **Windows 10 and Windo
 
 **Status: beta (0.2.0-beta.3).** PNG screenshots and MP4 screen recording with optional system audio work. Microphone recording is implemented but **not yet tested with a real microphone**. Annotation, history, settings and hotkeys are not implemented.
 
-The audio described here is in the source code and is not part of the 0.2.0-beta.3 release.
+The scrolling capture and the audio described here are in the source code and are not part of the 0.2.0-beta.3 release.
 
 ## What works
 
 - **Region capture** on the primary display. Press Esc or right click to cancel.
 - **Window capture**, chosen from a list of open windows.
 - **Full-screen capture** of the primary display.
+- **Scrolling capture** of content longer than the screen, such as a web page, as one tall PNG. Drag over the area that scrolls; SnipRecord scrolls down by itself. Esc stops and saves what was captured.
 - A capture delay of 3, 5 or 10 seconds.
 - Preview of the latest capture, and copy to the clipboard.
 - **MP4 recording** of the whole desktop (all monitors) at up to 30 FPS, using an FFmpeg that you install.
@@ -27,6 +28,15 @@ Captures are saved automatically as PNG files in `Pictures\SnipRecord\captures`.
 
 ## Limitations
 
+- Scrolling capture is vertical only, works on the primary display, and goes only downwards from the current position (scroll to the top first to get a whole page). The area must be at least 120 x 160 pixels.
+- It stops early, with a notice, when it cannot join two pictures reliably, for example with animated or changing content, content that loads slowly (images that appear more than about half a second late) or content that repeats exactly. Endless pages run until the height limit (30,000 px, less for very wide areas) or Esc. Check the result of important captures.
+- Leave the scrollbar out of the selected area; it is drawn into every joined part.
+- A header that starts to stick is not repeated, but a sticky side column can appear more than once.
+- Where a page reflows while it scrolls, the result can have a few extra or missing pixels of spacing at that place. If two side-by-side columns move by different distances at the join (seen on Thai Wikipedia at 150% browser scale), it stops instead.
+- Real pages tested in Chrome on one Windows 11 PC (English and Thai Wikipedia, MDN, GitHub, Hacker News, the Rust blog): at 100% browser scale all six reached the end or the height limit. At 150%, five did and Thai Wikipedia stopped at the first step for the reason above. Live sites change, so this can differ on another day. Other browsers and programs are untested.
+- Moving the mouse or switching windows stops it, and what was captured is saved. It does not scroll programs that run as administrator.
+- Hover effects can show in the top rows. A window that stays on top of the area appears in the picture.
+- Images over 50 million pixels are saved but cannot be copied.
 - Screenshots use Windows GDI and `PrintWindow`, not Windows Graphics Capture.
 - Sound comes from the Windows default devices at the moment recording starts. If you switch to another device during a recording, the app does not follow it. If the device is disconnected, the video continues and the rest of that source is silent, with a warning.
 - Sound is added after you press Stop, so long recordings take longer to save. Closing the app while recording saves first, and the process stays until that is done.

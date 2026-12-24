@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use image::{imageops, RgbaImage};
@@ -12,7 +12,7 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::{
     core::{Error as WinError, Result as WinResult, BOOL},
     Win32::{
-        Foundation::{E_FAIL, HWND, LPARAM, RECT},
+        Foundation::{E_FAIL, HWND, LPARAM, POINT, RECT},
         Graphics::{
             Dwm::{
                 DwmFlush, DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED,
@@ -28,18 +28,27 @@ use windows::{
         Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
         UI::{
             HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI},
+            Input::KeyboardAndMouse::{
+                GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_WHEEL,
+                MOUSEINPUT, VK_ESCAPE,
+            },
             WindowsAndMessaging::{
-                EnumWindows, GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, SetForegroundWindow, SetWindowPos, GWL_EXSTYLE, HWND_NOTOPMOST,
-                HWND_TOPMOST, PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-                SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
+                EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
+                GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+                SetCursorPos, SetForegroundWindow, SetWindowPos, WindowFromPoint, GA_ROOT,
+                GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, PW_RENDERFULLCONTENT, SM_CXSCREEN,
+                SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
             },
         },
     },
 };
 
-use crate::{captures_dir, timestamp};
+use crate::{
+    captures_dir,
+    scroll::{Step, Stitcher},
+    timestamp,
+};
 
 /// Time the compositor needs to drop a hidden or reordered window from the screen.
 const COMPOSITOR_WAIT: Duration = Duration::from_millis(250);
@@ -64,7 +73,7 @@ pub struct CaptureWindow {
 /// Without this, DWM keeps fading a hidden window out for about 200 ms, long enough to
 /// end up in the capture. It stays set, so that showing the window does not fade either.
 /// A failure only brings the animation back, so it does not stop the capture.
-fn disable_transitions(window: &WebviewWindow) {
+pub(crate) fn disable_transitions(window: &WebviewWindow) {
     let disabled = BOOL(1);
     let result = window
         .hwnd()
@@ -466,6 +475,398 @@ unsafe extern "system" fn collect_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
         height,
     });
     BOOL(1)
+}
+
+/// Wait until a destroyed window is no longer on the screen.
+pub(crate) fn wait_until_gone(handle: isize) {
+    let hwnd = HWND(handle as *mut c_void);
+    let started = Instant::now();
+    while unsafe { IsWindow(Some(hwnd)) }.as_bool() && started.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(10));
+    }
+    thread::sleep(COMPOSITOR_WAIT);
+    unsafe {
+        let _ = DwmFlush();
+    }
+}
+
+/// Tallest scrolling capture, in pixels.
+const MAX_SCROLL_ROWS: u32 = 30_000;
+/// Most pixel data a scrolling capture may hold in memory.
+const MAX_SCROLL_BYTES: u32 = 256 * 1024 * 1024;
+/// One notch of a mouse wheel.
+const WHEEL_NOTCH: u32 = 120;
+/// How long the area must stay the same before a frame counts as settled.
+const SETTLE: Duration = Duration::from_millis(600);
+/// The same when confirming that the end is reached, for content that loads late.
+const SETTLE_AT_END: Duration = Duration::from_millis(1200);
+/// Longest wait for content that never stops changing.
+const SETTLE_LIMIT: Duration = Duration::from_secs(3);
+/// A blinking caret changes fewer pixels than this; scrolling changes far more.
+const CARET_PIXELS: usize = 150;
+
+/// A part of the primary display, in physical pixels.
+#[derive(Clone, Copy)]
+pub(crate) struct Area {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Area {
+    fn grab(self) -> Result<Vec<u8>, String> {
+        capture_pixels(self.x, self.y, self.width, self.height)
+            .map(bgra_to_rgba)
+            .map_err(|error| format!("The screen could not be captured: {error}"))
+    }
+
+    fn centre(self) -> POINT {
+        POINT {
+            x: self.x + self.width / 2,
+            y: self.y + self.height / 2,
+        }
+    }
+}
+
+fn root_window_at(point: POINT) -> HWND {
+    unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) }
+}
+
+fn cursor_position() -> Result<POINT, String> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.map_err(|error| error.to_string())?;
+    Ok(point)
+}
+
+fn move_cursor(point: POINT) -> Result<(), String> {
+    unsafe { SetCursorPos(point.x, point.y) }
+        .map_err(|error| format!("Could not move the pointer: {error}"))
+}
+
+/// Puts the pointer back where it was.
+struct PointerGuard(POINT);
+
+impl Drop for PointerGuard {
+    fn drop(&mut self) {
+        let _ = move_cursor(self.0);
+    }
+}
+
+/// Whether Esc is down, or was pressed since the last call. This reads the key state only,
+/// so other programs still receive the key.
+fn escape_pressed() -> bool {
+    let state = unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) } as u16;
+    state & 0x8001 != 0
+}
+
+/// The conditions under which wheel input may be sent.
+struct Watch {
+    target: HWND,
+    pointer: POINT,
+}
+
+impl Watch {
+    /// The error is the reason to stop.
+    fn check(&self) -> Result<(), String> {
+        let stop = |reason: &str| Err(format!("{reason} What was captured until then is saved."));
+        if escape_pressed() {
+            return stop("Stopped with Esc.");
+        }
+        let pointer = cursor_position()?;
+        if pointer.x.abs_diff(self.pointer.x) > 2 || pointer.y.abs_diff(self.pointer.y) > 2 {
+            return stop("Stopped because the mouse was moved.");
+        }
+        if unsafe { GetForegroundWindow() } != self.target {
+            return stop("Stopped because another window came to the front.");
+        }
+        if root_window_at(self.pointer) != self.target {
+            return stop("Stopped because another window appeared under the pointer.");
+        }
+        Ok(())
+    }
+
+    fn sleep(&self, duration: Duration) -> Result<(), String> {
+        let started = Instant::now();
+        loop {
+            self.check()?;
+            let left = duration.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Ok(());
+            }
+            thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+
+    /// The first frame that stayed the same for `quiet`, or the latest at the time limit.
+    fn settled_frame(&self, area: Area, quiet: Duration) -> Result<Vec<u8>, String> {
+        let started = Instant::now();
+        // Smooth scrolling may start a little after the wheel input.
+        self.sleep(Duration::from_millis(120))?;
+        let mut frame = area.grab()?;
+        let mut since = Instant::now();
+        while since.elapsed() < quiet && started.elapsed() < SETTLE_LIMIT {
+            self.sleep(Duration::from_millis(60))?;
+            let next = area.grab()?;
+            let changed = frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(next.as_chunks::<4>().0)
+                .filter(|(old, new)| old != new)
+                .count();
+            if changed > CARET_PIXELS {
+                since = Instant::now();
+            }
+            frame = next;
+        }
+        self.check()?;
+        Ok(frame)
+    }
+
+    /// Send a wheel turn towards the end of the content, but only to the chosen window.
+    /// Whole notches are sent one by one, as a wheel does; some programs ignore how large
+    /// a single event is.
+    fn scroll_down(&self, delta: u32) -> Result<(), String> {
+        self.check()?;
+        let notch = |units: u32| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    mouseData: (-(units as i32)) as u32,
+                    dwFlags: MOUSEEVENTF_WHEEL,
+                    ..Default::default()
+                },
+            },
+        };
+        let inputs = if delta < WHEEL_NOTCH {
+            vec![notch(delta)]
+        } else {
+            vec![notch(WHEEL_NOTCH); (delta / WHEEL_NOTCH) as usize]
+        };
+        let sent = unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) };
+        if sent as usize != inputs.len() {
+            return Err("Windows refused the scroll input.".into());
+        }
+        Ok(())
+    }
+}
+
+/// A pointer position outside the area, so that nothing in it is highlighted.
+fn parking_point(area: Area) -> POINT {
+    let (screen_width, screen_height) =
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    let (x, y) = [
+        (area.x - 8, area.y + 4),
+        (area.x + area.width + 8, area.y + 4),
+        (area.x + 4, area.y - 8),
+        (area.x + 4, area.y + area.height + 8),
+    ]
+    .into_iter()
+    .find(|(x, y)| (0..screen_width).contains(x) && (0..screen_height).contains(y))
+    .unwrap_or((area.x + 1, area.y + 1));
+    POINT { x, y }
+}
+
+fn bring_to_front(target: HWND) -> Result<(), String> {
+    for _ in 0..10 {
+        unsafe {
+            let _ = SetForegroundWindow(target);
+        }
+        thread::sleep(Duration::from_millis(100));
+        if unsafe { GetForegroundWindow() } == target {
+            return Ok(());
+        }
+    }
+    Err(
+        "Windows did not let SnipRecord bring that window to the front. Click it and try again."
+            .into(),
+    )
+}
+
+fn is_covered(area: Area, target: HWND) -> bool {
+    (0..5).any(|row| {
+        (0..5).any(|column| {
+            let point = POINT {
+                x: area.x + 2 + (area.width - 5) * column / 4,
+                y: area.y + 2 + (area.height - 5) * row / 4,
+            };
+            root_window_at(point) != target
+        })
+    })
+}
+
+/// What the wheel was last measured to do.
+#[derive(Clone, Copy)]
+struct Measured {
+    delta: u32,
+    shift: u32,
+}
+
+impl Measured {
+    fn expected(self, delta: u32) -> u32 {
+        (f64::from(self.shift) * f64::from(delta) / f64::from(self.delta)).round() as u32
+    }
+}
+
+/// Wheel units for the next step: less than half of the part that scrolls, so that the
+/// frames overlap widely.
+fn wheel_delta(measured: Option<Measured>, body: u32, height: u32) -> u32 {
+    let Some(measured) = measured else {
+        return (WHEEL_NOTCH * height / 300).clamp(30, WHEEL_NOTCH);
+    };
+    let per_delta = f64::from(measured.shift) / f64::from(measured.delta);
+    let wanted = ((f64::from(body) * 0.45 / per_delta) as u32).clamp(30, 10 * WHEEL_NOTCH);
+    // Whole notches where possible, because some programs ignore fractions.
+    if wanted >= WHEEL_NOTCH {
+        wanted / WHEEL_NOTCH * WHEEL_NOTCH
+    } else {
+        wanted
+    }
+}
+
+/// Turn the wheel and stitch until the content stops moving. Errors are reasons to stop.
+fn scroll_and_stitch(
+    watch: &mut Watch,
+    area: Area,
+    stitcher: &mut Stitcher,
+    max_rows: u32,
+    repeated: &mut bool,
+) -> Result<(), String> {
+    let height = area.height as u32;
+    // Measured from the steps, because the distance of a notch differs between programs.
+    let mut measured: Option<Measured> = None;
+    let mut unmoved = 0;
+    let mut tried_centre = false;
+    // The distance of the last step, if it was shorter than the same input moved before.
+    let mut short: Option<u32> = None;
+    loop {
+        let delta = wheel_delta(measured, stitcher.body_height(), height);
+        let expected = measured.map(|measured| measured.expected(delta));
+        watch.scroll_down(delta)?;
+        let quiet = if unmoved == 0 { SETTLE } else { SETTLE_AT_END };
+        let mut step = stitcher.push(watch.settled_frame(area, quiet)?, expected);
+        if step == Step::NoMatch {
+            // It may have been caught while still loading or moving.
+            step = stitcher.push(watch.settled_frame(area, SETTLE_AT_END)?, expected);
+        }
+        match step {
+            Step::Moved { shift, guessed } => {
+                unmoved = 0;
+                *repeated |= guessed;
+                // A shorter step with the same input is the end of the content, which says
+                // nothing about the wheel. Two of the same length are not the end: the
+                // measurement was too long, as after a first step that moved extra far.
+                let shorter = measured.is_some_and(|measured| measured.delta == delta)
+                    && expected.is_some_and(|expected| shift * 5 < expected * 4);
+                let again = short.is_some_and(|short| short.abs_diff(shift) * 25 <= shift);
+                if !guessed && (!shorter || again) {
+                    measured = Some(Measured { delta, shift });
+                }
+                short = (shorter && !again).then_some(shift);
+            }
+            Step::Unchanged => {
+                unmoved += 1;
+                if unmoved < 2 {
+                    continue;
+                }
+                // The corner may be outside the part that scrolls; the centre is tried once.
+                if stitcher.rows() > height || tried_centre {
+                    return Ok(());
+                }
+                tried_centre = true;
+                unmoved = 0;
+                watch.check()?;
+                move_cursor(area.centre())?;
+                watch.pointer = area.centre();
+            }
+            Step::NoMatch => {
+                return Err(
+                    "Stopped early: the next part could not be matched reliably \
+                            (animated, changing or repeating content). Only the certain part \
+                            is saved."
+                        .into(),
+                );
+            }
+            Step::Full if max_rows == MAX_SCROLL_ROWS => {
+                return Err("Reached the height limit of 30,000 px. The content may go on.".into());
+            }
+            Step::Full => {
+                return Err(format!(
+                    "Reached the memory limit at {max_rows} px of height. The content may go on."
+                ));
+            }
+        }
+    }
+}
+
+/// Scroll the window under `area` downwards and stitch what passes by into one image.
+/// The second value lists what the user should know about the result.
+pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), String> {
+    let target = root_window_at(area.centre());
+    if target.is_invalid() {
+        return Err("There is no window under the selected area.".into());
+    }
+    let _pointer = PointerGuard(cursor_position()?);
+    bring_to_front(target)?;
+    move_cursor(parking_point(area))?;
+    escape_pressed(); // Forget an earlier press.
+
+    // The first frame is taken while the pointer is outside, after the window settled.
+    let started = Instant::now();
+    thread::sleep(COMPOSITOR_WAIT);
+    let mut first = area.grab()?;
+    loop {
+        thread::sleep(SETTLE);
+        let next = area.grab()?;
+        let same = next == first;
+        first = next;
+        if same || started.elapsed() > SETTLE_LIMIT {
+            break;
+        }
+    }
+
+    // Hover effects near the top edge stay in rows that only the first frame provides.
+    let corner = POINT {
+        x: area.x + 6,
+        y: area.y + 6,
+    };
+    let pointer = if root_window_at(corner) == target {
+        corner
+    } else {
+        area.centre()
+    };
+
+    let (width, height) = (area.width as u32, area.height as u32);
+    let max_rows = MAX_SCROLL_ROWS.min(MAX_SCROLL_BYTES / (width * 4));
+    let mut stitcher = Stitcher::new(width, height, first, max_rows);
+    let mut notices = Vec::new();
+    move_cursor(pointer)?;
+    let mut watch = Watch { target, pointer };
+    if is_covered(area, target) {
+        notices.push("Another window covers part of the area, so it is in the picture.".into());
+    }
+    let mut repeated = false;
+    let outcome = scroll_and_stitch(&mut watch, area, &mut stitcher, max_rows, &mut repeated);
+    if repeated {
+        notices.push(
+            "Parts of this content repeat exactly. Please check that nothing is missing or \
+             doubled there."
+                .into(),
+        );
+    }
+    match outcome {
+        Err(reason) => notices.push(reason),
+        Ok(()) if stitcher.rows() == height => {
+            notices.push("The content did not scroll, so only the selected area is saved.".into());
+        }
+        Ok(()) => {}
+    }
+
+    let (width, height, pixels) = stitcher.finish();
+    let image = RgbaImage::from_raw(width, height, pixels)
+        .ok_or_else(|| "Failed to assemble the captured image".to_string())?;
+    Ok((image, notices))
 }
 
 #[tauri::command(async)]
