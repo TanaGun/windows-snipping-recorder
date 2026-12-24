@@ -21,10 +21,14 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 
 | ID | Criterion | Status |
 |---|---|---|
-| V-01 | The desktop is recorded to MP4 at 30 FPS without audio, using a user-installed FFmpeg. | ✅ (one monitor only; more monitors untested) |
+| V-01 | The desktop is recorded to MP4 at up to 30 FPS, with or without audio, using a user-installed FFmpeg. | ✅ (one monitor only; more monitors untested) |
 | V-02 | A single region or window can be recorded. | ⬜ |
-| V-03 | System audio is recorded in sync with video. | ⬜ |
-| V-04 | Microphone audio is recorded, alone or mixed with system audio. | ⬜ |
+| V-03 | System audio is recorded in sync with video. | 🚧 (within 100 ms in recordings of about 75 s on one PC; long recordings and device changes untested) |
+| V-04 | Microphone audio is recorded, alone or mixed with system audio. | 🚧 (implemented; not yet tested with a real microphone) |
+| V-05 | The microphone is off when the app starts and is opened only while recording with its switch on. | 🚧 (by source review; not tested with a real device) |
+| V-06 | If a requested audio device cannot be opened, nothing is recorded and the reason is shown. | ✅ (missing microphone; access denied untested) |
+| V-07 | If adding the sound fails, the video is kept and the user is told it has no sound. | ✅ |
+| V-08 | If FFmpeg exits during a recording, the app releases the audio devices, saves what it can and shows the error without a click. | ✅ (tested by ending FFmpeg; a full disk is untested) |
 
 ## C. Desktop features
 

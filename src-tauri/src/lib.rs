@@ -1,3 +1,4 @@
+pub mod audio;
 mod capture;
 mod recording;
 mod region;
@@ -72,6 +73,7 @@ pub fn run() {
             region::cancel_region,
             recording::start_screen_recording,
             recording::stop_screen_recording,
+            recording::recording_running,
             recording::recording_capability
         ])
         .build(tauri::generate_context!())

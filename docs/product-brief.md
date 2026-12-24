@@ -13,7 +13,7 @@ Users who want to capture or record part of their work locally should have an op
 ## 3. Goals
 
 - One-click capture of a screen region, window or display.
-- Screen recording, later with system audio and/or microphone.
+- Screen recording with system audio and/or microphone.
 - Local file storage only.
 - Clear, readable error messages.
 - Open source, so that the privacy claims can be checked in the code.
@@ -32,9 +32,12 @@ Users who want to capture or record part of their work locally should have an op
 
 - Region (primary display), window and full-screen PNG capture, with a delay.
 - Preview and copy to the clipboard.
-- MP4 recording of the desktop (all monitors) at 30 FPS without audio, using an FFmpeg the user installs.
+- MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs.
+- Optional system audio in the recording (on by default).
 
-**Not implemented:** system audio, microphone, annotation, history, settings, hotkeys, tray icon, region or window recording, choosing a monitor.
+**Implemented, not yet tested with a real device:** microphone recording, alone or mixed with system audio (off every time the app starts).
+
+**Not implemented:** annotation, history, settings, hotkeys, tray icon, region or window recording, choosing a monitor.
 
 ## 6. Architecture
 
@@ -42,6 +45,7 @@ A Tauri 2 shell hosts a React + TypeScript interface. Rust code does the native 
 
 - **Screenshots:** Windows GDI, and `PrintWindow` for windows. Windows Graphics Capture is not used.
 - **Recording:** an external FFmpeg process (`gdigrab` input, H.264 output).
+- **Audio:** WASAPI (loopback for system audio) in shared mode, one thread per source, written as raw PCM to the app cache. Packet timestamps keep it on the clock. After Stop, FFmpeg aligns it with the first video frame and adds it as AAC without re-encoding the video.
 
 DRM or otherwise protected content is not specially detected and can come out black. The app does not attempt to bypass any protection.
 
@@ -57,14 +61,14 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 | Order | Scope |
 |---|---|
-| 1 | Audio: system audio and microphone, in sync with video |
+| 1 | Audio: test the microphone, long recordings and device changes |
 | 2 | Hotkeys, tray icon, history and settings |
 | 3 | Annotation |
 | 4 | v1.0 |
 
 ## 9. Risks & open questions
 
-- Audio/video sync and audio device changes during a recording.
+- Audio/video sync was measured only on one PC with recordings of about 75 seconds. Long recordings and audio device changes during a recording have not been tested.
 - Behaviour with protected content has not been surveyed.
 - Recording performance on mid-range hardware has not been measured.
 - Installers are unsigned, so SmartScreen may warn.
