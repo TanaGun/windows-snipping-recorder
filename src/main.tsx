@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
@@ -7,18 +7,19 @@ import {
   PenLine, Play, RectangleHorizontal, Save, Scissors, Settings, ShieldCheck,
   StopCircle, Timer, Type, Video, Volume2, Waves
 } from 'lucide-react'
+import { RegionOverlay } from './components/RegionOverlay'
 import './styles/app.css'
 
 type CaptureSource = 'Region' | 'Window' | 'Full screen'
 type Tool = 'Select' | 'Pen' | 'Arrow' | 'Rectangle' | 'Text' | 'Blur' | 'Crop'
 type NativeCapture = { path: string; width: number; height: number }
-type CaptureWindow = { handle: number; title: string; x: number; y: number; width: number; height: number }
+type CaptureWindow = { handle: number; title: string; width: number; height: number }
 type NativeRecording = { path: string }
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
 
 const sources: { label: CaptureSource; icon: typeof Scissors; hint: string }[] = [
-  { label: 'Region', icon: Scissors, hint: 'Drag to select an area' },
+  { label: 'Region', icon: Scissors, hint: 'Drag anywhere on display 1' },
   { label: 'Window', icon: AppWindow, hint: 'Choose an app window' },
   { label: 'Full screen', icon: Monitor, hint: 'Capture display 1' },
 ]
@@ -40,9 +41,6 @@ function App() {
   const [page, setPage] = useState('Capture')
   const [capturing, setCapturing] = useState(false)
   const [nativeCapture, setNativeCapture] = useState<NativeCapture | null>(null)
-  const [selectingRegion, setSelectingRegion] = useState(false)
-  const [regionStart, setRegionStart] = useState<{ x: number; y: number } | null>(null)
-  const [regionCurrent, setRegionCurrent] = useState<{ x: number; y: number } | null>(null)
   const [windows, setWindows] = useState<CaptureWindow[]>([])
   const [showWindowPicker, setShowWindowPicker] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -59,8 +57,12 @@ function App() {
   }, [toast])
   const duration = useMemo(() => `00:${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`, [seconds])
   const notify = (text: string) => setToast(text)
+  // Commands no longer block the UI, so a double click must not send a second request.
+  const recordingPending = useRef(false)
   const toggleRecording = async () => {
     if (!isTauri()) { notify('Recording requires the Windows desktop build'); return }
+    if (recordingPending.current) return
+    recordingPending.current = true
     try {
       if (recording) {
         const result = await invoke<NativeRecording>('stop_screen_recording')
@@ -75,6 +77,8 @@ function App() {
     } catch (error) {
       setRecording(false)
       notify(`Recording failed: ${String(error)}`)
+    } finally {
+      recordingPending.current = false
     }
   }
   const saveNativeResult = (result: NativeCapture) => {
@@ -82,15 +86,9 @@ function App() {
     setPreviewUrl(convertFileSrc(result.path))
     notify(`Saved ${result.width} × ${result.height} PNG locally`)
   }
+  const delaySecs = Number.parseInt(delay, 10) || 0
   const takeCapture = async () => {
     if (!isTauri()) { notify(`${source} capture requires the Windows desktop build`); return }
-    if (source === 'Region') {
-      setSelectingRegion(true)
-      setRegionStart(null)
-      setRegionCurrent(null)
-      notify('Drag over the area to capture. Press Esc to cancel.')
-      return
-    }
     if (source === 'Window') {
       setCapturing(true)
       try {
@@ -107,30 +105,13 @@ function App() {
     }
     setCapturing(true)
     try {
-      saveNativeResult(await invoke<NativeCapture>('capture_screen'))
-    } catch (error) {
-      notify(`Capture failed: ${String(error)}`)
-    } finally {
-      setCapturing(false)
-    }
-  }
-  const finishRegion = async () => {
-    if (!regionStart || !regionCurrent) { setSelectingRegion(false); return }
-    const left = Math.min(regionStart.x, regionCurrent.x)
-    const top = Math.min(regionStart.y, regionCurrent.y)
-    const width = Math.abs(regionCurrent.x - regionStart.x)
-    const height = Math.abs(regionCurrent.y - regionStart.y)
-    setSelectingRegion(false)
-    setRegionStart(null)
-    setRegionCurrent(null)
-    if (width < 2 || height < 2) { notify('Selection is too small.'); return }
-    setCapturing(true)
-    try {
-      const chromeHeight = window.outerHeight - window.innerHeight
-      saveNativeResult(await invoke<NativeCapture>('capture_region', {
-        x: Math.round(window.screenX + left), y: Math.round(window.screenY + chromeHeight + top),
-        width: Math.round(width), height: Math.round(height),
-      }))
+      if (source === 'Region') {
+        const result = await invoke<NativeCapture | null>('capture_region', { delaySecs })
+        if (result) saveNativeResult(result)
+        else notify('Region capture cancelled')
+      } else {
+        saveNativeResult(await invoke<NativeCapture>('capture_screen', { delaySecs }))
+      }
     } catch (error) {
       notify(`Capture failed: ${String(error)}`)
     } finally {
@@ -141,28 +122,13 @@ function App() {
     setShowWindowPicker(false)
     setCapturing(true)
     try {
-      saveNativeResult(await invoke<NativeCapture>('capture_window', { window }))
+      saveNativeResult(await invoke<NativeCapture>('capture_window', { handle: window.handle, delaySecs }))
     } catch (error) {
       notify(`Window capture failed: ${String(error)}`)
     } finally {
       setCapturing(false)
     }
   }
-  const cancelRegion = () => {
-    setSelectingRegion(false)
-    setRegionStart(null)
-    setRegionCurrent(null)
-    notify('Region capture cancelled')
-  }
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape' && selectingRegion) cancelRegion() }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectingRegion])
-  const regionBox = regionStart && regionCurrent ? {
-    left: Math.min(regionStart.x, regionCurrent.x), top: Math.min(regionStart.y, regionCurrent.y),
-    width: Math.abs(regionCurrent.x - regionStart.x), height: Math.abs(regionCurrent.y - regionStart.y),
-  } : null
 
   return <main className="app-shell">
     <aside className="sidebar">
@@ -200,16 +166,9 @@ function App() {
         <button className="window-picker-cancel" onClick={() => setShowWindowPicker(false)}>Cancel</button>
       </section>
     </div>}
-    {selectingRegion && <div
-      className="region-overlay"
-      onMouseDown={(event) => { setRegionStart({ x: event.clientX, y: event.clientY }); setRegionCurrent({ x: event.clientX, y: event.clientY }) }}
-      onMouseMove={(event) => { if (regionStart) setRegionCurrent({ x: event.clientX, y: event.clientY }) }}
-      onMouseUp={finishRegion}
-    >
-      <div className="region-help">Drag to capture a region <kbd>Esc</kbd> to cancel</div>
-      {regionBox && <div className="region-selection" style={{ left: regionBox.left, top: regionBox.top, width: regionBox.width, height: regionBox.height }}><span>{Math.round(regionBox.width)} × {Math.round(regionBox.height)}</span></div>}
-    </div>}
   </main>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+const isRegionView = window.__SNIP_VIEW__ === 'region'
+if (isRegionView) document.body.classList.add('region-view')
+createRoot(document.getElementById('root')!).render(isRegionView ? <RegionOverlay /> : <App />)
