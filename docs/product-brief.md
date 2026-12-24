@@ -1,74 +1,73 @@
 # Product Brief — Windows Snipping Recorder
 
-**Status:** Draft · **Last updated:** 2026-08 · **License:** MIT · **Platform:** Windows 10 & 11 only
+**Status:** Beta (0.2.0-beta.3) · **License:** MIT · **Platform:** Windows 10 & 11 only
 
 ## 1. Summary
 
-Windows Snipping Recorder is a privacy-first, local-only screen capture and recording utility for Windows 10/11. Users can capture a region, window, or the full display and record it — optionally with system audio and/or microphone — with every byte staying on their machine. No account, no cloud, no share links, no telemetry.
+Windows Snipping Recorder (SnipRecord) is a local-only screen capture and recording utility for Windows 10/11 with a simple, Snipping Tool style interface. It has no account, cloud, share links or telemetry.
 
 ## 2. Problem & motivation
 
-Existing screen recorders sit on a spectrum: built-in options (Xbox Game Bar, Snipping Tool) are limited; feature-complete tools increasingly push cloud upload, account creation, telemetry, and subscription pricing. Users who want "just capture this region and record it, locally, with audio" have no clean option that is open source, Windows-native, and explicitly local-only.
+Users who want to capture or record part of their work locally should have an open-source, Windows-native option that does not push them to a cloud service, an account or a subscription.
 
 ## 3. Goals
 
-- One-click capture of a screen region, window, or display on Windows 10/11.
-- Recording with **system audio** (WASAPI loopback), **microphone**, both, or neither, with correct A/V sync.
-- Storage is local files only; the app never initiates network I/O except (optionally, and never silently) version checks.
-- Clear, actionable error messages — especially for protected content, missing devices, and permission failures.
-- Open source (MIT), auditable, and documented well enough that a user can verify the privacy claims in the code.
+- One-click capture of a screen region, window or display.
+- Screen recording, later with system audio and/or microphone.
+- Local file storage only.
+- Clear, readable error messages.
+- Open source, so that the privacy claims can be checked in the code.
 
-## 4. Non-goals (explicitly out of scope)
+## 4. Non-goals
 
-- Cloud storage, sharing, or sync of any kind.
-- Accounts, licensing servers, or DRM'd output.
-- Telemetry/analytics/crash reporting.
-- macOS/Linux support.
-- Video editing, effects, or transcoding pipelines beyond the minimum needed to produce a playable file.
+- Cloud storage, sharing or sync.
+- Accounts or licensing servers.
+- Telemetry, analytics or crash reporting.
+- macOS or Linux support.
+- Video editing and effects.
 
-## 5. Target users
+## 5. Current state
 
-- Developers, trainers, and support staff recording on-screen demos locally.
-- Privacy-conscious users who refuse cloud-bound recorders.
-- Anyone on Windows 10/11 who wants a dependable "record this region with audio" tool.
+**Works:**
+
+- Region (primary display), window and full-screen PNG capture, with a delay.
+- Preview and copy to the clipboard.
+- MP4 recording of the desktop (all monitors) at 30 FPS without audio, using an FFmpeg the user installs.
+
+**Not implemented:** system audio, microphone, annotation, history, settings, hotkeys, tray icon, region or window recording, choosing a monitor.
 
 ## 6. Architecture
 
-**Current (prototype):** a browser-based UI built with React + Vite + TypeScript. It exercises capture/recording UX flows without any native code. The `src-tauri` crate currently contains a **compile-time contract only** (capture source and audio request types, capability manifest) — it documents the planned native boundary but implements no capture or audio. It intentionally does not compile until the Tauri dependency set is installed.
+A Tauri 2 shell hosts a React + TypeScript interface. Rust code does the native work:
 
-**Planned (native):** a Tauri shell hosting the same UI, with native modules for:
+- **Screenshots:** Windows GDI, and `PrintWindow` for windows. Windows Graphics Capture is not used.
+- **Recording:** an external FFmpeg process (`gdigrab` input, H.264 output).
 
-- **Windows Graphics Capture** — region/window/display frame capture.
-- **WASAPI loopback** — system audio capture.
-- **Microphone capture** — WASAPI capture + mixing with system audio.
-- **Encoding/muxing** — timestamped A/V muxing via an encoder such as FFmpeg.
-
-All planned native modules are Windows 10/11 only. DRM-protected content will produce an explicit error; the app will never attempt to bypass OS/DRM protections.
+DRM or otherwise protected content is not specially detected and can come out black. The app does not attempt to bypass any protection.
 
 ## 7. Privacy principles (binding)
 
-1. **Local-first by construction.** Screen frames and audio live in memory and on local disk only.
-2. **No hidden I/O.** Any future network feature (e.g., manual version check) must be explicit, documented, and opt-in.
-3. **Auditable.** Privacy claims must be verifiable from the source; CI blocks nothing that hides behavior.
-4. **Clean failure.** When capture is blocked (protected content, permission, device), the user gets a clear error — not silent behavior.
+1. Screen content stays in memory and on the local disk.
+2. Any future network feature must be explicit, documented and opt-in.
+3. Privacy claims must be verifiable from the source.
+
+The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 ## 8. Roadmap
 
-| Milestone | Scope |
+| Order | Scope |
 |---|---|
-| M1 — Prototype UI | Browser-based capture UX (current) |
-| M2 — Tauri shell | Native window, file access, capability checks |
-| M3 — Native capture | Windows Graphics Capture: region/window/display |
-| M4 — System audio | WASAPI loopback recording |
-| M5 — Microphone | Mic capture + mixing + A/V sync |
-| M6 — Release | Installers, code signing (optional), GitHub Releases |
+| 1 | Audio: system audio and microphone, in sync with video |
+| 2 | Hotkeys, tray icon, history and settings |
+| 3 | Annotation |
+| 4 | v1.0 |
 
 ## 9. Risks & open questions
 
-- **Permission UX:** Windows screen-capture permissions (Graphics Capture consent) must be surfaced cleanly.
-- **Protected content:** behavior matrix for DRM media needs user testing.
-- **Encoding cost:** real-time A/V mux performance targets to be validated on mid-range hardware.
-- **Audio device changes:** hot-plug and default-device switching during recordings.
-- **Tauri supply chain:** native dependencies must stay pinned and audited.
+- Audio/video sync and audio device changes during a recording.
+- Behaviour with protected content has not been surveyed.
+- Recording performance on mid-range hardware has not been measured.
+- Installers are unsigned, so SmartScreen may warn.
+- Tested on Windows 11 at 100% scale, with 150% only simulated in the WebView. Not tested on Windows 10 or a clean machine.
 
-Measured against [acceptance criteria](acceptance-criteria.md).
+Measured against the [acceptance criteria](acceptance-criteria.md).
