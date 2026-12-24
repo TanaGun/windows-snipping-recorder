@@ -256,7 +256,7 @@ fn capture_pixels(x: i32, y: i32, width: i32, height: i32) -> WinResult<Vec<u8>>
 
 /// GDI leaves alpha undefined, so every pixel is made opaque.
 fn bgra_to_rgba(mut pixels: Vec<u8>) -> Vec<u8> {
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
@@ -325,7 +325,10 @@ fn visible_crop(window: RECT, visible: RECT) -> Option<(u32, u32, u32, u32)> {
 }
 
 fn is_all_black(rgba: &[u8]) -> bool {
-    rgba.chunks_exact(4).all(|pixel| pixel[..3] == [0, 0, 0])
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
+        .all(|pixel| pixel[..3] == [0, 0, 0])
 }
 
 /// DPI-unaware windows are bitmap-stretched by Windows and print at the wrong size.
