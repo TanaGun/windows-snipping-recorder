@@ -16,10 +16,10 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-06 | The user can choose which monitor to capture. | ⬜ |
 | C-07 | A capture can be annotated. | ⬜ |
 | C-08 | Protected content yields an explicit error. | ⬜ (not detected; it can come out black) |
-| C-09 | Scrolling capture saves content longer than the screen as one PNG, with every row once and in order. | 🚧 (Chrome only, at 100% and 150% browser scale: local test pages and six public pages; Thai Wikipedia at 150% stops at the first step with a notice; reflowing pages can gain or lose a few pixels of spacing; other programs untested; vertical, primary display, from the current position) |
+| C-09 | Scrolling capture saves content longer than the screen as one PNG, with every row once and in order. | 🚧 (Chrome only: local test pages; five public pages at 100% and 150% browser scale reach the end or the height limit; at 150% also Blognone complete, Pantip, Sanook, Thai Wikipedia and JIB partly, where content changes, and Thai PBS not past its pop-up; reflowing pages can gain or lose pixels; other programs untested; vertical, primary display, from the current position) |
 | C-10 | Sticky headers and footers appear once. | 🚧 (unit tests, one local test page and public pages; sticky side columns can repeat) |
-| C-11 | When pictures cannot be joined reliably, scrolling stops, saves the certain part and says so. | 🚧 (unit tests, one slow-loading page and one public page) |
-| C-12 | Esc, mouse movement or a change of the foreground window stops scrolling and saves what was captured. | 🚧 (Esc and mouse movement tested; a foreground change by source review) |
+| C-11 | When pictures cannot be joined reliably, scrolling stops, saves the certain part and says so. | 🚧 (unit tests, one slow-loading page and public pages with changing content or pop-ups) |
+| C-12 | Esc, mouse movement or another window in front stops scrolling and saves what was captured. | 🚧 (Esc and mouse movement tested; a permission request seen once on a public page; another program in front by source review) |
 
 ## B. Recording
 

@@ -2,7 +2,9 @@
 //!
 //! A frame is `width * height * 4` bytes, top down. The content moves up by `shift` rows
 //! between two frames: row `y` of the new frame shows row `y + shift` of the old one.
-//! Each step keeps what is already stitched and adds the `shift` new rows at the bottom.
+//! Each step keeps the stitched rows above a seam and takes everything below it from the new
+//! frame. The seam is as low as the frames allow, and above anything that floats over the lower
+//! part of the area, so that such a thing ends up once, at the end of the picture.
 
 /// Width in pixels of the cells that rows are compared in.
 const CELL: usize = 16;
@@ -19,9 +21,10 @@ const NEIGHBOURS: usize = 8;
 /// until they hold this many cells with detail.
 const SEAM_ROWS: usize = 24;
 const SEAM_DETAIL: u32 = 64;
-/// A shift that explains only part of the area: the largest share of differing cells, the
+/// A shift that explains only part of the area: the largest share of differing cells (bars and
+/// boxes over a real page were measured to leave up to 0.72 differing), the
 /// smallest share for any unrelated shift, and how far apart the two must be.
-const PARTIAL: f64 = 0.7;
+const PARTIAL: f64 = 0.8;
 const UNRELATED: f64 = 0.6;
 const MARGIN: f64 = 0.2;
 /// Matching cells with detail that such a shift needs.
@@ -32,6 +35,8 @@ const PLAIN_CHANGES: usize = 6;
 /// Changed cells that one other distance must explain to count as content that moved
 /// differently, rather than content that changed.
 const MOVED_APART: u32 = 4 * MIN_EVIDENCE;
+/// Columns that scroll side by side can be rounded this many rows apart.
+const NUDGE: usize = 2;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Step {
@@ -93,7 +98,7 @@ pub struct Stitcher {
     max_rows: usize,
     output: Vec<u8>,
     last: Frame,
-    /// Rows of the area that are not a fixed header or footer.
+    /// Rows of the area that scroll and that nothing floats over.
     body: usize,
 }
 
@@ -209,10 +214,18 @@ impl Stitcher {
         }
 
         let fixed = self.fixed_parts(&next.signature);
-        match self.best_shift(&next.signature, &fixed, expected) {
-            Some(found) if found.ratio < in_place.ratio => {
+        let found = self
+            .best_shift(&next.signature, &fixed, expected)
+            .filter(|found| found.ratio < in_place.ratio)
+            .and_then(|found| self.place_seam(&next.signature, &fixed, found));
+        match found {
+            Some(found) => {
+                let end = self
+                    .floating_top(&next.signature, found.shift, fixed.bottom)
+                    .unwrap_or(self.height)
+                    .min(self.height - fixed.sure_bottom);
                 self.append(&next, &fixed, &found);
-                self.body = self.height - fixed.sure_top - fixed.sure_bottom;
+                self.body = end.saturating_sub(fixed.sure_top);
                 self.last = next;
                 if self.rows() as usize > self.max_rows {
                     self.output.truncate(self.max_rows * self.width * 4);
@@ -438,26 +451,125 @@ impl Stitcher {
         lost >= MIN_EVIDENCE && lost_columns > 2
     }
 
-    /// Whether the old rows that a join `up` rows higher would drop are found in the new
-    /// frame at a neighbouring distance. Then they moved, and dropping them would lose or
-    /// double content.
-    fn reappears(&self, next: &Signature, found: &Candidate, up: usize) -> bool {
+    /// The highest row of the lower half from which something stays in place while the content
+    /// moves by `shift`: a bar, box or button that floats over it. Its cells are unchanged,
+    /// although what was there before did not move on by `shift`. Columns that stay in place
+    /// from further up are side columns, which no seam can avoid. Rows of the fixed `footer`
+    /// are replaced at every step anyway.
+    fn floating_top(&self, next: &Signature, shift: usize, footer: usize) -> Option<usize> {
         let columns = self.columns;
         let previous = &self.last.signature;
-        let end = self.height - found.footer;
-        let nearest = found.shift.saturating_sub(NEIGHBOURS).max(1);
-        (nearest..=found.shift + NEIGHBOURS)
-            .filter(|other| *other != found.shift)
+        let (mut top, mut cells) = (self.height, 0);
+        for column in 0..columns {
+            // The stuck cells of one element are less than a seam's height apart.
+            let (mut first, mut last) = (0, None);
+            for row in shift..self.height.saturating_sub(footer) {
+                let index = row * columns + column;
+                let old = previous.cells[index];
+                if !previous.detail[index]
+                    || next.cells[index] != old
+                    || next.cells[index - shift * columns] == old
+                {
+                    continue;
+                }
+                if last.is_none_or(|last| row - last > SEAM_ROWS) {
+                    first = row;
+                }
+                last = Some(row);
+                if first >= self.height / 2 {
+                    top = top.min(first);
+                    cells += 1;
+                }
+            }
+        }
+        (cells >= MIN_EVIDENCE).then_some(top)
+    }
+
+    /// Whether a cell of the new frame shows old content that moved a row or two more or
+    /// less than `shift`.
+    fn nudged(&self, next: &Signature, row: usize, column: usize, shift: usize) -> bool {
+        let old = row + shift;
+        (old.saturating_sub(NUDGE)..=(old + NUDGE).min(self.height - 1)).any(|other| {
+            other != old
+                && next.cells[row * self.columns + column]
+                    == self.last.signature.cells[other * self.columns + column]
+        })
+    }
+
+    /// Whether a column is the same blank stretch in both frames around the seam, so that
+    /// moving it by up to `NUDGE` rows there neither cuts nor doubles anything.
+    fn blank_at(&self, next: &Signature, column: usize, shift: usize, seam: usize) -> bool {
+        let columns = self.columns;
+        let previous = &self.last.signature;
+        let end = (seam + NUDGE + 1).min(self.height - shift);
+        (seam.saturating_sub(NUDGE + 1)..end).all(|row| {
+            let new = row * columns + column;
+            let old = new + shift * columns;
+            next.cells[new] == previous.cells[old] && !next.detail[new] && !previous.detail[old]
+        })
+    }
+
+    /// Whether the frames can be joined above row `seam` of the new one: in the rows next to
+    /// it every column continues exactly, or is a little off and blank at the seam itself.
+    /// The result lists the columns that are off.
+    fn clean_at(
+        &self,
+        next: &Signature,
+        fixed: &Fixed,
+        shift: usize,
+        seam: usize,
+    ) -> Option<Vec<bool>> {
+        let columns = self.columns;
+        let previous = &self.last.signature.cells;
+        let mut off = vec![false; columns];
+        let mut evidence = 0;
+        for row in (fixed.sure_top..seam).rev() {
+            for column in (0..self.content_columns()).filter(|column| !fixed.still[*column]) {
+                let index = row * columns + column;
+                if next.cells[index] == previous[index + shift * columns] {
+                    evidence += u32::from(next.detail[index] && next.textured[index]);
+                } else if self.nudged(next, row, column, shift) {
+                    off[column] = true;
+                } else {
+                    return None;
+                }
+            }
+            if seam - row >= SEAM_ROWS && evidence >= SEAM_DETAIL {
+                break;
+            }
+        }
+        let blank = (0..columns)
+            .filter(|column| off[*column])
+            .all(|column| self.blank_at(next, column, shift, seam));
+        (evidence >= MIN_EVIDENCE && blank).then_some(off)
+    }
+
+    /// Whether old rows that a join at `seam` instead of `lowest` would drop are found in the
+    /// new frame at a neighbouring distance, in a column that is exact above the seam. Then
+    /// the distance changes below the seam, and content would be lost or doubled there.
+    fn reappears(
+        &self,
+        next: &Signature,
+        shift: usize,
+        seam: usize,
+        lowest: usize,
+        off: &[bool],
+    ) -> bool {
+        let columns = self.columns;
+        let previous = &self.last.signature;
+        let nearest = shift.saturating_sub(NEIGHBOURS).max(1);
+        (nearest..=shift + NEIGHBOURS)
+            .filter(|other| *other != shift)
             .any(|other| {
                 let mut seen = 0;
-                for row in end.saturating_sub(up).max(other.max(found.shift))..end {
-                    for column in 0..self.content_columns() {
+                for row in (seam + shift).max(other)..(lowest + shift).min(self.height) {
+                    for column in (0..self.content_columns()).filter(|column| !off[*column]) {
                         let index = row * columns + column;
                         let cell = previous.cells[index];
                         if previous.detail[index]
                             && previous.textured[index]
                             && cell == next.cells[index - other * columns]
-                            && cell != next.cells[index - found.shift * columns]
+                            && cell != next.cells[index - shift * columns]
                         {
                             seen += 1;
                         }
@@ -465,6 +577,51 @@ impl Stitcher {
                 }
                 seen >= MIN_EVIDENCE
             })
+    }
+
+    /// The lowest row of the new frame at which a `shift` step can be joined cleanly, at or
+    /// above `lowest` and above anything that floats. The upper quarter is not used, because a
+    /// header can appear there while scrolling.
+    fn clean_seam(
+        &self,
+        next: &Signature,
+        fixed: &Fixed,
+        shift: usize,
+        lowest: usize,
+    ) -> Option<usize> {
+        let ceiling = self
+            .floating_top(next, shift, fixed.bottom)
+            .map_or(lowest, |top| top.saturating_sub(shift + NUDGE + 1));
+        let highest = (self.height / 4).max(fixed.sure_top + 1);
+        (highest..=lowest.min(ceiling)).rev().find(|seam| {
+            self.clean_at(next, fixed, shift, *seam)
+                .is_some_and(|off| !self.reappears(next, shift, *seam, lowest, &off))
+        })
+    }
+
+    /// Move the join of `found` up to a clean row. Without such a row it stays where it is,
+    /// unless columns there are a little apart, which would cut or double a line.
+    fn place_seam(&self, next: &Signature, fixed: &Fixed, mut found: Found) -> Option<Found> {
+        let lowest = self.height.saturating_sub(found.footer + found.shift);
+        if let Some(seam) = self.clean_seam(next, fixed, found.shift, lowest) {
+            found.footer += lowest - seam;
+            return Some(found);
+        }
+        let columns = self.columns;
+        let previous = &self.last.signature.cells;
+        let mut apart = 0;
+        for row in self.seam_rows(next, fixed, found.shift, found.footer) {
+            for column in (0..self.content_columns()).filter(|column| !fixed.still[*column]) {
+                let index = row * columns + column;
+                apart += u32::from(
+                    next.detail[index]
+                        && next.textured[index]
+                        && next.cells[index] != previous[index + found.shift * columns]
+                        && self.nudged(next, row, column, found.shift),
+                );
+            }
+        }
+        (apart < MIN_EVIDENCE).then_some(found)
     }
 
     /// A shift that explains only part of the area, for example because a header starts to
@@ -494,26 +651,40 @@ impl Stitcher {
             .filter(|candidate| self.seam_matches(next, fixed, candidate))
             .copied()
             .collect::<Vec<_>>();
-        // A bar or a fade at the bottom can be a little taller than what stayed in place. The
-        // join then moves up, to the lowest rows where the frames agree.
-        for up in 1..=self.height / 10 {
-            if !fitting.is_empty() {
-                break;
-            }
-            fitting = plenty()
-                .filter(|candidate| !self.reappears(next, candidate, up))
-                .map(|candidate| Candidate {
-                    footer: candidate.footer + up,
-                    ..*candidate
+        // Something that floats over the lower part, or columns that are a little apart, can
+        // spoil those rows. The join then moves up, to the lowest row where the frames agree.
+        if fitting.is_empty() {
+            let raised = plenty()
+                .filter_map(|candidate| {
+                    let lowest = self
+                        .height
+                        .saturating_sub(candidate.footer + candidate.shift);
+                    let seam = self.clean_seam(next, fixed, candidate.shift, lowest)?;
+                    let footer = candidate.footer + lowest - seam;
+                    Some((
+                        seam,
+                        Candidate {
+                            footer,
+                            ..*candidate
+                        },
+                    ))
                 })
-                .filter(|higher| self.seam_matches(next, fixed, higher))
+                .collect::<Vec<_>>();
+            let lowest = raised.iter().map(|(seam, _)| *seam).max();
+            fitting = raised
+                .into_iter()
+                .filter(|(seam, _)| Some(*seam) == lowest)
+                .map(|(_, candidate)| candidate)
                 .collect();
         }
         // If the seam allows several, the one that is far ahead over the whole overlap wins.
         let found = *fitting.iter().min_by(|a, b| a.ratio.total_cmp(&b.ratio))?;
         fitting
             .iter()
-            .all(|other| other.shift == found.shift || other.ratio >= found.ratio + MARGIN)
+            // Distances a row or two apart can be two columns; the seam is chosen for both.
+            .all(|other| {
+                other.shift.abs_diff(found.shift) <= NUDGE || other.ratio >= found.ratio + MARGIN
+            })
             .then(|| Found::new(found, false, true))
     }
 
@@ -1068,5 +1239,123 @@ mod tests {
             assert!(pixels[..292 * WIDTH * 4] == content[..292 * WIDTH * 4]);
             assert!(pixels[292 * WIDTH * 4..] == shot(120)[172 * WIDTH * 4..]);
         }
+    }
+
+    /// Frames 60 rows apart with something painted at the same place in each.
+    fn floating(content: &[u8], x: usize, y: usize, width: usize, height: usize) -> Vec<Vec<u8>> {
+        let mut shots = frames(content, &[0, 60, 120, 180]);
+        for shot in &mut shots {
+            for row in 0..height {
+                for column in 0..width {
+                    let v = noise(x + column + 2000, row + 9000);
+                    shot[((y + row) * WIDTH + x + column) * 4..][..3].fill(v);
+                }
+            }
+        }
+        shots
+    }
+
+    #[test]
+    fn a_floating_button_appears_once_at_the_end() {
+        let content = page(900, noise);
+        for expected in [None, Some(60)] {
+            let shots = floating(&content, 208, 140, 40, 36);
+            let (steps, height, pixels) = stitch(&shots, expected);
+            assert_eq!(steps, [moved(60), moved(60), moved(60)]);
+            assert_eq!(height, 380);
+            let mut wanted = content[..180 * WIDTH * 4].to_vec();
+            wanted.extend_from_slice(&shots[3]);
+            assert!(pixels == wanted);
+        }
+    }
+
+    #[test]
+    fn a_bar_over_part_of_the_width_appears_once_at_the_end() {
+        // 15% of the height, a little above the bottom.
+        let content = page(900, noise);
+        for expected in [None, Some(60)] {
+            let shots = floating(&content, 16, 156, 240, 30);
+            let (steps, height, pixels) = stitch(&shots, expected);
+            assert_eq!(steps, [moved(60), moved(60), moved(60)]);
+            assert_eq!(height, 380);
+            let mut wanted = content[..180 * WIDTH * 4].to_vec();
+            wanted.extend_from_slice(&shots[3]);
+            assert!(pixels == wanted);
+        }
+    }
+
+    #[test]
+    fn the_part_that_scrolls_ends_above_what_floats() {
+        let content = page(900, noise);
+        let shots = floating(&content, 0, 160, WIDTH, 30);
+        let mut stitcher = Stitcher::new(WIDTH as u32, HEIGHT as u32, shots[0].clone(), 30_000);
+        assert_eq!(stitcher.push(shots[1].clone(), None), moved(60));
+        assert_eq!(stitcher.body_height(), 160);
+    }
+
+    /// Two columns of \"text\" lines with blank space between the lines. The right column
+    /// is `lag` rows further down in the second frame than the left one.
+    fn columns(blank: bool, lag: usize) -> [Vec<u8>; 2] {
+        let content = |x: usize, y: usize| {
+            let right = x >= 192;
+            // Lines of the right column can share their blank space with the left ones.
+            let line = y % 20;
+            if (176..192).contains(&x) || (blank && !(4..13).contains(&line)) {
+                255
+            } else if right && !blank && y.is_multiple_of(2) {
+                noise(x, y / 2)
+            } else {
+                noise(x, y)
+            }
+        };
+        let shot = |offset: usize, lag: usize| {
+            page(HEIGHT, |x, y| {
+                content(x, offset + y + if x >= 192 { lag } else { 0 })
+            })
+        };
+        [shot(0, 0), shot(60, lag)]
+    }
+
+    #[test]
+    fn columns_that_are_a_little_apart_are_joined_in_blank_space() {
+        for lag in [1, 2] {
+            for expected in [None, Some(60)] {
+                let shots = columns(true, lag);
+                let (steps, height, pixels) = stitch(&shots, expected);
+                assert_eq!(steps, [moved(60)], "{lag}");
+                assert_eq!(height, 260);
+                // Every line is whole: each side shows one of the frames' versions of a line.
+                let both = columns(true, 0);
+                let (_, _, straight) = stitch(&both, expected);
+                assert!(left_of(&pixels, 176) == left_of(&straight, 176), "{lag}");
+                let lines = |pixels: &[u8]| {
+                    columns_from(pixels, 192)
+                        .chunks((WIDTH - 192) * 4)
+                        .collect::<Vec<_>>()
+                        .split(|row| row.iter().all(|value| *value == 255))
+                        .filter(|line| !line.is_empty())
+                        .map(<[&[u8]]>::concat)
+                        .collect::<Vec<_>>()
+                };
+                assert!(lines(&pixels) == lines(&straight), "{lag}");
+            }
+        }
+    }
+
+    #[test]
+    fn columns_that_are_apart_without_blank_space_are_refused() {
+        for expected in [None, Some(60)] {
+            let (steps, height, _) = stitch(&columns(false, 1), expected);
+            assert_eq!(steps, [Step::NoMatch]);
+            assert_eq!(height, HEIGHT as u32);
+        }
+    }
+
+    /// The part of the pixels from the left edge to column `right`.
+    fn left_of(pixels: &[u8], right: usize) -> Vec<u8> {
+        pixels
+            .chunks(WIDTH * 4)
+            .flat_map(|row| row[..right * 4].iter().copied())
+            .collect()
     }
 }

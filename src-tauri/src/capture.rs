@@ -504,6 +504,8 @@ const SETTLE_AT_END: Duration = Duration::from_millis(1200);
 const SETTLE_LIMIT: Duration = Duration::from_secs(3);
 /// A blinking caret changes fewer pixels than this; scrolling changes far more.
 const CARET_PIXELS: usize = 150;
+/// Time for wheel input to reach the window under the pointer before the pointer leaves it.
+const WHEEL_DELIVERY: Duration = Duration::from_millis(60);
 
 /// A part of the primary display, in physical pixels.
 #[derive(Clone, Copy)]
@@ -560,9 +562,28 @@ fn escape_pressed() -> bool {
     state & 0x8001 != 0
 }
 
+fn process_of(hwnd: HWND) -> u32 {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut process)) };
+    process
+}
+
+fn overlaps(area: Area, rect: RECT) -> bool {
+    rect.left < area.x + area.width
+        && rect.right > area.x
+        && rect.top < area.y + area.height
+        && rect.bottom > area.y
+}
+
 /// The conditions under which wheel input may be sent.
 struct Watch {
     target: HWND,
+    area: Area,
+    /// Where the wheel input is sent.
+    hover: POINT,
+    /// Outside the area, where the pointer waits so that nothing in the area reacts to it.
+    rest: POINT,
+    /// Where the pointer was last put; anywhere else, the user has moved it.
     pointer: POINT,
 }
 
@@ -577,12 +598,41 @@ impl Watch {
         if pointer.x.abs_diff(self.pointer.x) > 2 || pointer.y.abs_diff(self.pointer.y) > 2 {
             return stop("Stopped because the mouse was moved.");
         }
-        if unsafe { GetForegroundWindow() } != self.target {
-            return stop("Stopped because another window came to the front.");
+        if let Some(reason) = self.lost_front() {
+            return stop(reason);
         }
-        if root_window_at(self.pointer) != self.target {
+        if root_window_at(self.hover) != self.target {
             return stop("Stopped because another window appeared under the pointer.");
         }
+        Ok(())
+    }
+
+    /// Why the window in front ends the capture, if it does: it belongs to another program,
+    /// or to the same one and covers the area. A browser can focus a small window of its own
+    /// elsewhere.
+    fn lost_front(&self) -> Option<&'static str> {
+        let front = unsafe { GetForegroundWindow() };
+        // There is no foreground window for a moment while Windows changes it.
+        if front.is_invalid() || front == self.target {
+            return None;
+        }
+        if process_of(front) != process_of(self.target) {
+            return Some("Stopped because another window came to the front.");
+        }
+        visible_rect(front)
+            .map_or(true, |rect| overlaps(self.area, rect))
+            .then_some(
+                "Stopped because a pop-up of that program opened over the area, such as a \
+                 permission request. Close it first and try again.",
+            )
+    }
+
+    /// Move the pointer, unless the user has moved it meanwhile.
+    fn move_to(&mut self, point: POINT) -> Result<(), String> {
+        self.check()?;
+        move_cursor(point)?;
+        // Windows may keep the pointer inside a screen or a clip rectangle.
+        self.pointer = cursor_position()?;
         Ok(())
     }
 
@@ -624,11 +674,12 @@ impl Watch {
         Ok(frame)
     }
 
-    /// Send a wheel turn towards the end of the content, but only to the chosen window.
-    /// Whole notches are sent one by one, as a wheel does; some programs ignore how large
+    /// Send a wheel turn towards the end of the content, but only to the chosen window. The
+    /// pointer is over it only for this moment, so no hover effect or link bubble is in a
+    /// frame. Whole notches are sent one by one, as a wheel does; some programs ignore how large
     /// a single event is.
-    fn scroll_down(&self, delta: u32) -> Result<(), String> {
-        self.check()?;
+    fn scroll_down(&mut self, delta: u32) -> Result<(), String> {
+        self.move_to(self.hover)?;
         let notch = |units: u32| INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -648,7 +699,8 @@ impl Watch {
         if sent as usize != inputs.len() {
             return Err("Windows refused the scroll input.".into());
         }
-        Ok(())
+        self.sleep(WHEEL_DELIVERY)?;
+        self.move_to(self.rest)
     }
 }
 
@@ -776,15 +828,13 @@ fn scroll_and_stitch(
                 }
                 tried_centre = true;
                 unmoved = 0;
-                watch.check()?;
-                move_cursor(area.centre())?;
-                watch.pointer = area.centre();
+                watch.hover = area.centre();
             }
             Step::NoMatch => {
                 return Err(
                     "Stopped early: the next part could not be matched reliably \
                             (animated, changing or repeating content). Only the certain part \
-                            is saved."
+                            is saved. If a pop-up covers the page, close it first and try again."
                         .into(),
                 );
             }
@@ -809,10 +859,11 @@ pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), St
     }
     let _pointer = PointerGuard(cursor_position()?);
     bring_to_front(target)?;
-    move_cursor(parking_point(area))?;
+    let rest = parking_point(area);
+    move_cursor(rest)?;
     escape_pressed(); // Forget an earlier press.
 
-    // The first frame is taken while the pointer is outside, after the window settled.
+    // Frames are taken while the pointer is outside, the first after the window settled.
     let started = Instant::now();
     thread::sleep(COMPOSITOR_WAIT);
     let mut first = area.grab()?;
@@ -826,12 +877,12 @@ pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), St
         }
     }
 
-    // Hover effects near the top edge stay in rows that only the first frame provides.
+    // Near a corner, the pointer is unlikely to be over an inner part that scrolls by itself.
     let corner = POINT {
         x: area.x + 6,
         y: area.y + 6,
     };
-    let pointer = if root_window_at(corner) == target {
+    let hover = if root_window_at(corner) == target {
         corner
     } else {
         area.centre()
@@ -841,8 +892,13 @@ pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), St
     let max_rows = MAX_SCROLL_ROWS.min(MAX_SCROLL_BYTES / (width * 4));
     let mut stitcher = Stitcher::new(width, height, first, max_rows);
     let mut notices = Vec::new();
-    move_cursor(pointer)?;
-    let mut watch = Watch { target, pointer };
+    let mut watch = Watch {
+        target,
+        area,
+        hover,
+        rest,
+        pointer: cursor_position()?,
+    };
     if is_covered(area, target) {
         notices.push("Another window covers part of the area, so it is in the picture.".into());
     }
@@ -858,7 +914,11 @@ pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), St
     match outcome {
         Err(reason) => notices.push(reason),
         Ok(()) if stitcher.rows() == height => {
-            notices.push("The content did not scroll, so only the selected area is saved.".into());
+            notices.push(
+                "The content did not scroll, so only the selected area is saved. Close any \
+                 pop-up on the page first, then drag over the part that scrolls."
+                    .into(),
+            );
         }
         Ok(()) => {}
     }
@@ -1022,6 +1082,21 @@ mod tests {
     fn black_frames_are_detected_ignoring_alpha() {
         assert!(is_all_black(&[0, 0, 0, 255, 0, 0, 0, 0]));
         assert!(!is_all_black(&[0, 0, 0, 255, 0, 1, 0, 255]));
+    }
+
+    #[test]
+    fn only_windows_that_reach_into_the_area_overlap_it() {
+        let area = Area {
+            x: 100,
+            y: 100,
+            width: 200,
+            height: 200,
+        };
+        assert!(overlaps(area, rect(0, 0, 101, 101)));
+        assert!(overlaps(area, rect(150, 150, 160, 160)));
+        assert!(!overlaps(area, rect(0, 0, 100, 400)));
+        assert!(!overlaps(area, rect(300, 0, 400, 400)));
+        assert!(!overlaps(area, rect(0, 300, 400, 400)));
     }
 
     #[test]

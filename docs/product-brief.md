@@ -33,7 +33,7 @@ Users who want to capture or record part of their work locally should have an op
 
 - Region (primary display), window and full-screen PNG capture, with a delay.
 - Preview and copy to the clipboard.
-- Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, slow-loading or exactly repeating content can stop it early.
+- Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs.
 - Optional system audio in the recording (on by default).
 
