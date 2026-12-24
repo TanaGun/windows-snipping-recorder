@@ -140,24 +140,13 @@ function App() {
 
     <section className="capture-panel">
       <div className="section-heading">
-        <div><h1>Capture your screen</h1><p>Choose what you want to capture. Captures are saved on this PC automatically.</p></div>
+        <h1>Capture your screen</h1>
         <button className="delay-button" aria-expanded={showDelays} onClick={() => setShowDelays(!showDelays)}><Timer size={16}/>{delayLabel(delaySecs)}<ChevronDown size={14}/></button>
         {showDelays && <div className="delay-menu">{delays.map((value) => <button key={value} onClick={() => { setDelaySecs(value); setShowDelays(false) }}>{delayLabel(value)}{value === delaySecs && <Check size={14}/>}</button>)}</div>}
       </div>
+      <p className="capture-help">Choose what you want to capture. Captures are saved on this PC automatically.</p>
       <div className="source-grid">{sources.map(({ label, icon: Icon, hint }) => <button key={label} className={`source-card ${source === label ? 'selected' : ''}`} aria-pressed={source === label} onClick={() => setSource(label)}><span className="source-icon"><Icon size={23}/></span><b>{label}</b><small>{hint}</small>{source === label && <span className="selected-dot"><Check size={12}/></span>}</button>)}</div>
       <button className="start-capture" disabled={capturing} onClick={takeCapture}><Scissors size={18}/> {capturing ? 'Capturing…' : 'Start capture'}</button>
-    </section>
-
-    <section className="preview-panel">
-      <div className="preview-bar">
-        <div><h2>Preview</h2>{capture && <span className="file-pill"><Image size={14}/> PNG • {capture.width} × {capture.height}</span>}</div>
-        <button className="copy-button" disabled={!capture} onClick={copyCapture}><Copy size={16}/> Copy</button>
-      </div>
-      <div className="preview-body">
-        {capture
-          ? <><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/><p className="saved-path">Saved to {capture.path}</p></>
-          : <div className="preview-empty"><Image size={28}/><p>No capture yet</p></div>}
-      </div>
     </section>
 
     <section className="record-card">
@@ -171,9 +160,24 @@ function App() {
       <button className={`record-button ${recording ? 'stop' : ''}`} onClick={toggleRecording}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {recording ? 'Stop recording' : 'Start recording'}</button>
     </section>
 
-    <div className="notices">
-      {error && <div className="toast error" role="alert"><TriangleAlert size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
-      {toast && <div className="toast" role="status"><Check size={17}/><span>{toast}</span></div>}
+    <div className="preview-column">
+      <section className="preview-panel">
+        <div className="preview-bar">
+          <div><h2>Preview</h2>{capture && <span className="file-pill"><Image size={14}/> PNG • {capture.width} × {capture.height}</span>}</div>
+          <button className="copy-button" disabled={!capture} onClick={copyCapture}><Copy size={16}/> Copy</button>
+        </div>
+        <div className="preview-body">
+          {capture
+            ? <><div className="preview-frame"><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/></div><p className="saved-path" title={capture.path}>Saved to {capture.path}</p></>
+            : <div className="preview-empty"><Image size={28}/><p>No capture yet</p></div>}
+        </div>
+      </section>
+
+      {/* In the layout flow, so a notice shrinks the preview instead of covering a control. */}
+      <div className="notices">
+        {error && <div className="toast error" role="alert"><TriangleAlert size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
+        {toast && <div className="toast" role="status"><Check size={17}/><span title={toast}>{toast}</span></div>}
+      </div>
     </div>
     {showWindowPicker && <div className="window-picker-overlay" role="dialog" aria-modal="true" aria-label="Choose a window to capture">
       <section className="window-picker">

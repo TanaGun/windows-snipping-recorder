@@ -13,10 +13,10 @@
     "windows": [
       {
         "title": "SnipRecord",
-        "width": 1280,
-        "height": 900,
-        "minWidth": 1080,
-        "minHeight": 720,
+        "width": 1180,
+        "height": 690,
+        "minWidth": 960,
+        "minHeight": 600,
         "resizable": true,
         "center": true
       }

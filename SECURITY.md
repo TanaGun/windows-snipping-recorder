@@ -7,7 +7,7 @@ Windows Snipping Recorder is a **local-only** application. Its core security pro
 - Captures and recordings never leave the device — no upload, no cloud, no share links.
 - No telemetry, analytics, or crash reporting off-device.
 - Sensitive data (screen content, audio, personal files under `data/`, logs) is protected by treating every byte as private-by-default.
-- Protected content (e.g., DRM video) must surface a clear, explicit error — never a bypass.
+- Protected content (e.g., DRM video) is not detected and may come out black — it is never bypassed.
 
 A bug that breaks any of these properties is treated as a security vulnerability.
 
@@ -33,7 +33,7 @@ A bug that breaks any of these properties is treated as a security vulnerability
 Report privately using GitHub's **private vulnerability reporting**:
 
 1. Open the repository's **Security** tab → **Report a vulnerability**.
-2. Describe the issue, the affected component (web prototype vs. planned native capture), and minimal steps to reproduce.
+2. Describe the issue, the affected component (interface, screenshot capture, or recording), and minimal steps to reproduce.
 3. Include Windows version/build, and any relevant configuration — **but never attach personal screen recordings or audio**.
 
 You'll receive an acknowledgment within 7 days and a target for a fix. If private reporting is unavailable on the repository, email the maintainer directly through the contact listed on their GitHub profile, referencing this project.
@@ -43,7 +43,7 @@ You'll receive an acknowledgment within 7 days and a target for a fix. If privat
 In scope:
 
 - Local file handling of captures/recordings (path traversal, symlink issues, accidental exposure).
-- Native capture/audio boundary once implemented (permissions, device enumeration, protected-content handling).
+- Native capture and recording boundary (permissions, FFmpeg invocation, protected-content handling), and audio once implemented.
 - Any code path that could exfiltrate screen, audio, or personal data.
 - Build/dependency supply-chain issues (CI, lockfiles).
 
