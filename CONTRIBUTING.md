@@ -6,7 +6,7 @@ Thanks for wanting to help! This project is public, MIT-licensed, and built arou
 
 - **No cloud.** No upload, no cloud sync, no share links, no accounts.
 - **No telemetry.** No analytics, no crash reporting that leaves the device, no usage tracking.
-- **No DRM bypass.** Protected content must fail with a clear error — never attempt to work around OS/DRM protections.
+- **No DRM bypass.** Protected content is not detected and may come out black — never attempt to work around OS/DRM protections.
 - **Windows 10/11 only** for native capture/audio. Design for one platform and do it well.
 - Keep recordings out of git. Never commit captures, logs, or `data/` output (see `.gitignore`).
 
@@ -19,9 +19,9 @@ PRs that violate the ground rules will be closed without review. These are produ
 3. Install dependencies: `npm ci`
 4. Run the dev server: `npm run dev`
 
-### Native (Tauri) work — planned
+### Native (Tauri) work
 
-Native capture/audio work will additionally require the Rust toolchain (via [rustup](https://rustup.rs)) and the Windows C++ Build Tools (Visual Studio Build Tools, "Desktop development with C++" workload). The current `src-tauri` crate is a compile-time contract only and is **not** a working implementation — do not assume capture or audio works until the acceptance criteria ([docs/acceptance-criteria.md](docs/acceptance-criteria.md)) say otherwise.
+Native work additionally requires the Rust toolchain (via [rustup](https://rustup.rs)) and the Windows C++ Build Tools (Visual Studio Build Tools, "Desktop development with C++" workload). The `src-tauri` crate implements screenshot capture and silent MP4 recording; audio is not implemented. Run the desktop app with `npm run tauri:dev`, and see [README.md](README.md) for what works and its limitations.
 
 ## Making changes
 

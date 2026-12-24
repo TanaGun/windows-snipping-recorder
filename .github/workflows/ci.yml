@@ -23,18 +23,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Lint runs ONLY when a "lint" script exists in package.json.
-      # The scaffold has no lint script yet, so this step skips
-      # gracefully instead of failing CI.
-      - name: Lint (if a lint script is defined)
-        shell: bash
-        run: |
-          if node -e "const s = require('./package.json').scripts || {}; process.exit(s.lint ? 0 : 1)"; then
-            npm run lint
-          else
-            echo '::warning::No "lint" script in package.json — skipping lint.'
-          fi
-
-      # Requires a "build" script (e.g. "vite build") — see README.
-      - name: Build
+      # Must come before the Rust steps: Tauri embeds dist/ at compile time.
+      - name: Build web bundle
         run: npm run build
+
+      - name: Check Rust formatting
+        working-directory: src-tauri
+        run: cargo fmt --check
+
+      - name: Lint Rust
+        working-directory: src-tauri
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Test Rust
+        working-directory: src-tauri
+        run: cargo test --locked
