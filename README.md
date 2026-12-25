@@ -2,9 +2,7 @@
 
 A **local-only** screen capture and recording utility for **Windows 10 and Windows 11**. The app is called SnipRecord.
 
-**Status: beta (0.2.0-beta.3).** PNG screenshots and MP4 screen recording with optional system audio work. Microphone recording has only been tested briefly, on one laptop. Annotation, history, settings and hotkeys are not implemented.
-
-The scrolling capture and the audio described here are in the source code and are not part of the 0.2.0-beta.3 release.
+**Status: beta (0.2.0-beta.4).** PNG screenshots and MP4 screen recording with optional system audio work. Microphone recording has only been tested briefly, on one laptop. Annotation, history, settings and hotkeys are not implemented.
 
 ## What works
 
@@ -41,8 +39,10 @@ Captures are saved automatically as PNG files in `Pictures\SnipRecord\captures`.
 - Images over 50 million pixels are saved but cannot be copied.
 - Screenshots use Windows GDI and `PrintWindow`, not Windows Graphics Capture.
 - With one display, a display connected during a recording is not added to it.
-- With `ddagrab`, a change of display mode interrupts the picture, and according to Windows so do a UAC prompt, Ctrl+Alt+Del and the lock screen. SnipRecord is built to keep recording sound, hold the picture still and go on when the desktop is back. If the desktop stays away for 5 minutes, or the screen size or rotation changes, the recording ends and what was recorded is saved. If you press Stop or close the app before the desktop is back, or the recording ends during the gap, the file ends where the picture was lost, without the sound recorded after that. A real display mode reset was tested; the UAC prompt, Ctrl+Alt+Del and the lock screen were not.
-- Different screen frames per second in the file, measured on one test PC (1280x1024) with a 60 FPS clip playing: about 22 to 24 with `gdigrab` and 27 to 30 with `ddagrab`. A laptop (1920x1200) measured about 21 to 23 with the earlier `gdigrab` version of the app and 30 with `ddagrab` run directly in FFmpeg. The app with `ddagrab` has not been measured on that laptop.
+- With `ddagrab`, a change of display mode interrupts the picture, and so does the lock screen; according to Windows a UAC prompt and Ctrl+Alt+Del do too. SnipRecord keeps recording sound, holds the picture still and goes on when the screen can be captured again. If the desktop stays away for 5 minutes, or the screen size or rotation changes, the recording ends and what was recorded is saved. If you press Stop or close the app before the desktop is back, or the recording ends during the gap, the file ends where the picture was lost, without the sound recorded after that. A display mode reset was tested on one PC, and locking and signing in again once on a laptop; the UAC prompt and Ctrl+Alt+Del were not.
+- **Locking the PC does not pause a recording.** In the lock test, sound continued and the picture stood still for about 1.5 seconds at each end, but frames were recorded in between. What they show was not examined, so assume that the lock screen can be in the video. Stop the recording before you lock the PC if that matters.
+- Different screen frames per second in the file, measured on one test PC (1280x1024) with a 60 FPS clip playing: about 22 to 24 with `gdigrab` and 27 to 30 with `ddagrab`. On a laptop (1920x1200) the app recorded about 21 to 23 with `gdigrab` and 30 with `ddagrab`.
+- With `ddagrab` the sound runs slightly ahead of the picture: on average about 0.06 s on the test PC and 0.04 s on the laptop. In eight 290 s recordings of the final version on the test PC, two had a moment beyond 0.1 s (0.11 s and 0.42 s). In later runs the whole PC stalled for about half a second at times, which a second recorder saw too; whether that caused the 0.42 s is not known.
 - Sound comes from the Windows default devices at the moment recording starts. If you switch to another device during a recording, the app does not follow it. If the device is disconnected, the video continues and the rest of that source is silent, with a warning.
 - Sound is added after you press Stop, so long recordings take longer to save. Closing the app while recording saves first, and the process stays until that is done.
 - During a recording, the video is in `recording-<time>.video.mp4` (after an interruption also `.video-2.mp4` and so on, joined when you press Stop) and any raw audio is in the app cache folder (about 1.4 GB per hour per source). Saving needs free disk space for a second copy of the video. If adding the sound fails, you keep the video without sound.

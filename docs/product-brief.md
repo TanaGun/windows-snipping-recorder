@@ -1,6 +1,6 @@
 # Product Brief — Windows Snipping Recorder
 
-**Status:** Beta (0.2.0-beta.3) · **License:** MIT · **Platform:** Windows 10 & 11 only
+**Status:** Beta (0.2.0-beta.4) · **License:** MIT · **Platform:** Windows 10 & 11 only
 
 ## 1. Summary
 
@@ -71,11 +71,12 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 ## 9. Risks & open questions
 
-- Audio/video sync was measured only on one PC with recordings of up to 290 seconds. Hours-long recordings and audio device changes during a recording have not been tested.
-- On one test PC (1280x1024) the app recorded 22 to 24 different frames per second with `gdigrab` and 27 to 30 with `ddagrab`. UAC prompts and the lock screen have not been tested with `ddagrab`.
+- Audio/video sync was measured on one PC with recordings of up to 290 seconds and on one laptop with recordings of up to 72 seconds. Hours-long recordings and audio device changes during a recording have not been tested.
+- On one test PC (1280x1024) the app recorded 22 to 24 different frames per second with `gdigrab` and 27 to 30 with `ddagrab`; on one laptop (1920x1200) 21 to 23 and 30. UAC prompts have not been tested with `ddagrab`.
+- A recording goes on while the PC is locked, and the lock screen may be in the video. Whether to pause instead is open.
 - Behaviour with protected content has not been surveyed.
 - Recording performance on mid-range hardware has not been measured.
 - Installers are unsigned, so SmartScreen may warn.
-- Tested on Windows 11 at 100% scale, with 150% only simulated in the WebView. Not tested on Windows 10 or a clean machine.
+- Tested on Windows 11 at 100% scale; at 150% only scrolling capture and short recordings, on one laptop. Not tested on Windows 10 or a clean machine.
 
 Measured against the [acceptance criteria](acceptance-criteria.md).
