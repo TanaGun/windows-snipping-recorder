@@ -36,10 +36,11 @@ Users who want to capture or record part of their work locally should have an op
 - Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).
+- A settings page: save folders for pictures and recordings, and system-wide keyboard shortcuts for the four captures and for starting and stopping a recording. Shortcuts work only while the app is open. Print Screen may be taken by Snipping Tool.
 
 **Implemented, tested only briefly on one laptop:** microphone recording, alone or mixed with system audio (off every time the app starts).
 
-**Not implemented:** annotation, history, settings, hotkeys, tray icon, region or window recording, choosing a monitor.
+**Not implemented:** annotation, history, tray icon, region or window recording, choosing a monitor.
 
 ## 6. Architecture
 
@@ -65,7 +66,7 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 | Order | Scope |
 |---|---|
 | 1 | Audio: test the microphone, long recordings and device changes |
-| 2 | Hotkeys, tray icon, history and settings |
+| 2 | Tray icon and history |
 | 3 | Annotation |
 | 4 | v1.0 |
 

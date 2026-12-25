@@ -41,8 +41,8 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | ID | Criterion | Status |
 |---|---|---|
 | D-01 | Capture history. | ⬜ |
-| D-02 | Settings. | ⬜ |
-| D-03 | Global hotkeys and a tray icon. | ⬜ |
+| D-02 | Settings. | ✅ (save folders and keyboard shortcuts; kept across restarts and a damaged file tested; a folder picked by hand in the Windows dialog not tested) |
+| D-03 | Global hotkeys and a tray icon. | 🚧 (hotkeys work while the app is open, tested with synthetic key presses on one PC; Print Screen may be taken by Snipping Tool; no tray icon) |
 
 ## D. Privacy & data handling
 

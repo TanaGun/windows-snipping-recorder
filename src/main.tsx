@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
   AppWindow, Check, ChevronDown, CircleDot, Copy, Image, Mic, Monitor, MoveVertical, OctagonX, Scissors, ShieldCheck,
-  StopCircle, Timer, TriangleAlert, Video, X
+  Settings as Gear, StopCircle, Timer, TriangleAlert, Video, X
 } from 'lucide-react'
 import { RegionOverlay } from './components/RegionOverlay'
+import { SettingsPage, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
 import './styles/app.css'
 
 type CaptureSource = 'Region' | 'Window' | 'Full screen' | 'Scrolling'
-type NativeCapture = { path: string; width: number; height: number }
+type NativeCapture = { path: string; width: number; height: number; notice?: string }
 type ScrollCapture = NativeCapture & { notices: string[] }
 type CaptureWindow = { handle: number; title: string; width: number; height: number }
 type NativeRecording = { path: string; warnings: string[] }
 type RecordingPhase = 'idle' | 'starting' | 'recording' | 'saving'
+type ShortcutPressed = { action: ShortcutAction; handle: number }
 
 // Only system audio is remembered: the microphone is always off when the app starts.
 const systemAudioKey = 'sniprecord.systemAudio'
@@ -30,6 +32,10 @@ const sources: { label: CaptureSource; icon: typeof Scissors; hint: string }[] =
   { label: 'Full screen', icon: Monitor, hint: 'Capture display 1' },
   { label: 'Scrolling', icon: MoveVertical, hint: 'Long pages as one image' },
 ]
+
+const sourceActions: Record<CaptureSource, ShortcutAction> = {
+  'Region': 'region', 'Window': 'window', 'Full screen': 'fullScreen', 'Scrolling': 'scrolling'
+}
 
 const delays = [0, 3, 5, 10]
 const delayLabel = (seconds: number) => seconds ? `${seconds} seconds` : 'No delay'
@@ -52,6 +58,10 @@ function App() {
   const [windows, setWindows] = useState<CaptureWindow[]>([])
   const [showWindowPicker, setShowWindowPicker] = useState(false)
   const [captureNotices, setCaptureNotices] = useState<string[]>([])
+  const [showSettings, setShowSettings] = useState(false)
+  const [settings, setSettings] = useState<Settings | null>(null)
+  const [dismissedNotice, setDismissedNotice] = useState('')
+  const folderDialogOpen = useRef(false)
 
   useEffect(() => { localStorage.setItem(systemAudioKey, String(systemAudio)) }, [systemAudio])
   useEffect(() => {
@@ -69,7 +79,7 @@ function App() {
 
   // Commands no longer block the UI, so a double click must not send a second request.
   const recordingPending = useRef(false)
-  const toggleRecording = async () => {
+  const toggleRecording = async (byShortcut = false) => {
     if (!isTauri()) { setError('Recording requires the Windows desktop build'); return }
     if (recordingPending.current) return
     recordingPending.current = true
@@ -95,10 +105,17 @@ function App() {
     } catch (error) {
       setPhase('idle')
       setError(`Recording failed: ${String(error)}`)
+      // The message must be seen, also if the shortcut was pressed while minimised.
+      if (byShortcut) void invoke('reveal_window')
     } finally {
       recordingPending.current = false
     }
   }
+
+  // The taskbar shows it while the window is minimised.
+  useEffect(() => {
+    if (isTauri()) void invoke('show_recording_state', { recording })
+  }, [recording])
 
   // The recording can end without a click, when FFmpeg dies. Stopping then returns the reason.
   const stopRef = useRef(toggleRecording)
@@ -115,7 +132,7 @@ function App() {
 
   // State updates arrive after a re-render, too late to stop a double submit.
   const capturePending = useRef(false)
-  const runCapture = async (failure: string, action: () => Promise<void>) => {
+  const runCapture = async (failure: string, action: () => Promise<void>, byShortcut = false) => {
     if (capturePending.current) return
     capturePending.current = true
     setCapturing(true)
@@ -123,6 +140,7 @@ function App() {
       await action()
     } catch (error) {
       setError(`${failure}: ${String(error)}`)
+      if (byShortcut) void invoke('reveal_window')
     } finally {
       capturePending.current = false
       setCapturing(false)
@@ -130,10 +148,11 @@ function App() {
   }
   const showCapture = (result: NativeCapture, notices: string[] = []) => {
     setCapture(result)
-    setCaptureNotices(notices)
+    setCaptureNotices(result.notice ? [result.notice, ...notices] : notices)
+    setShowSettings(false)
     setToast(`Saved ${result.width} × ${result.height} PNG locally`)
   }
-  const takeCapture = () => {
+  const takeCapture = (source: CaptureSource, byShortcut = false) => {
     if (!isTauri()) { setError(`${source} capture requires the Windows desktop build`); return }
     if (source === 'Window') {
       return runCapture('Could not list windows', async () => {
@@ -155,7 +174,7 @@ function App() {
       } else {
         showCapture(await invoke<NativeCapture>('capture_screen', { delaySecs }))
       }
-    })
+    }, byShortcut)
   }
   const captureSelectedWindow = (target: CaptureWindow) => {
     setShowWindowPicker(false)
@@ -173,12 +192,69 @@ function App() {
     }
   }
 
+  // A shortcut does what the button does. The guards are the same references the buttons use.
+  const onShortcut = ({ action, handle }: ShortcutPressed) => {
+    if (capturePending.current || recordingPending.current) return
+    // The folder dialog blocks the buttons; only stopping or starting a recording stays possible.
+    if (folderDialogOpen.current && action !== 'recording') return
+    setShowWindowPicker(false)
+    setShowDelays(false)
+    if (action === 'recording') return toggleRecording(true)
+    const chosen = sources.find(({ label }) => sourceActions[label] === action)!.label
+    setSource(chosen)
+    if (action !== 'window') return takeCapture(chosen, true)
+    // The window in front, without the picker.
+    return runCapture('Window capture failed', async () => {
+      showCapture(await invoke<NativeCapture>('capture_front_window', { handle, delaySecs }))
+    }, true)
+  }
+  const shortcutRef = useRef(onShortcut)
+  shortcutRef.current = onShortcut
+  useEffect(() => {
+    if (!isTauri()) return
+    const channel = new Channel<ShortcutPressed>()
+    channel.onmessage = (pressed) => { void shortcutRef.current(pressed) }
+    void invoke('listen_shortcuts', { channel })
+    // Registers again, in case the page was reloaded while new keys were being pressed.
+    invoke<Settings>('resume_shortcuts').then(setSettings)
+      .catch((error) => setError(`Settings are unavailable: ${String(error)}`))
+  }, [])
+  const refused = settings?.shortcuts.filter((shortcut) => shortcut.refused) ?? []
+  const settingsNotice = [
+    settings?.notice,
+    refused.length && `Windows refused these shortcuts, because another program or Windows itself is using them: ${refused.map((shortcut) => `${shortcut.name} (${shortcut.label})`).join(', ')}. Choose others in Settings.`,
+  ].filter(Boolean).join('\n')
+  // Only an error of the settings page is cleared by a later success there.
+  const settingsError = (message: string) => setError((previous) =>
+    message || (/^(Shortcut not|Folder not|Could not open the folder)/.test(previous) ? '' : previous))
+  const tooltip = (action: ShortcutAction) => {
+    const shortcut = settings?.shortcuts.find((item) => item.action === action)
+    if (!shortcut?.label || shortcut.refused) return undefined
+    return action === 'window' ? `${shortcut.label} captures the window in front` : `Shortcut: ${shortcut.label}`
+  }
+
+  // In the layout flow, so a notice shrinks what is above it instead of covering a control.
+  const notices = <div className="notices">
+    {error && <div className="toast error" role="alert"><OctagonX size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
+    {warnings.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{warnings.join('\n')}</span><button aria-label="Dismiss warning" onClick={() => setWarnings([])}><X size={15}/></button></div>}
+    {captureNotices.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{captureNotices.join('\n')}</span><button aria-label="Dismiss capture notice" onClick={() => setCaptureNotices([])}><X size={15}/></button></div>}
+    {settingsNotice && settingsNotice !== dismissedNotice && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{settingsNotice}</span><button aria-label="Dismiss settings notice" onClick={() => setDismissedNotice(settingsNotice)}><X size={15}/></button></div>}
+    {toast && <div className="toast" role="status"><Check size={17}/><span title={toast}>{toast}</span></div>}
+  </div>
+
   return <main className="app-shell">
     <header>
       <div className="brand"><span className="brand-mark"><Scissors size={21}/></span><span>Snip<span>Record</span></span></div>
-      <div className="privacy-card"><ShieldCheck size={18}/><div><b>Local only</b><small>Nothing leaves this PC</small></div></div>
+      <div className="header-end">
+        <div className="privacy-card"><ShieldCheck size={18}/><div><b>Local only</b><small>Nothing leaves this PC</small></div></div>
+        <button className="gear-button" aria-label="Settings" title="Settings" aria-pressed={showSettings} disabled={!settings} onClick={() => { setShowDelays(false); setShowSettings(!showSettings) }}><Gear size={18}/></button>
+      </div>
     </header>
 
+    {showSettings && settings ? <div className="settings-page">
+      <SettingsPage settings={settings} onChange={setSettings} onError={settingsError} dialogOpen={folderDialogOpen} onBack={() => setShowSettings(false)}/>
+      {notices}
+    </div> : <>
     <section className="capture-panel">
       <div className="section-heading">
         <h1>Capture your screen</h1>
@@ -186,8 +262,8 @@ function App() {
         {showDelays && <div className="delay-menu">{delays.map((value) => <button key={value} onClick={() => { setDelaySecs(value); setShowDelays(false) }}>{delayLabel(value)}{value === delaySecs && <Check size={14}/>}</button>)}</div>}
       </div>
       <p className="capture-help">Choose what you want to capture. Captures are saved on this PC automatically.</p>
-      <div className="source-grid">{sources.map(({ label, icon: Icon, hint }) => <button key={label} className={`source-card ${source === label ? 'selected' : ''}`} aria-pressed={source === label} onClick={() => setSource(label)}><span className="source-icon"><Icon size={23}/></span><b>{label}</b><small>{hint}</small>{source === label && <span className="selected-dot"><Check size={12}/></span>}</button>)}</div>
-      <button className="start-capture" disabled={capturing} onClick={takeCapture}><Scissors size={18}/> {capturing ? 'Capturing…' : 'Start capture'}</button>
+      <div className="source-grid">{sources.map(({ label, icon: Icon, hint }) => <button key={label} className={`source-card ${source === label ? 'selected' : ''}`} aria-pressed={source === label} title={tooltip(sourceActions[label])} onClick={() => setSource(label)}><span className="source-icon"><Icon size={23}/></span><b>{label}</b><small>{hint}</small>{source === label && <span className="selected-dot"><Check size={12}/></span>}</button>)}</div>
+      <button className="start-capture" disabled={capturing} title={tooltip(sourceActions[source])} onClick={() => takeCapture(source)}><Scissors size={18}/> {capturing ? 'Capturing…' : 'Start capture'}</button>
     </section>
 
     <section className="record-card">
@@ -202,7 +278,7 @@ function App() {
       <div className="audio-toggles">
         {([['System audio', systemAudio, setSystemAudio], ['Microphone', microphone, setMicrophone]] as const).map(([label, on, set]) => <button key={label} type="button" role="switch" aria-checked={on} className="toggle" disabled={phase !== 'idle'} onClick={() => set(!on)}><span className="toggle-track" aria-hidden="true"/>{label}</button>)}
       </div>
-      <button className={`record-button ${recording ? 'stop' : ''}`} disabled={phase === 'starting' || phase === 'saving'} onClick={toggleRecording}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {phase === 'starting' ? 'Starting…' : phase === 'saving' ? 'Saving…' : recording ? 'Stop recording' : 'Start recording'}</button>
+      <button className={`record-button ${recording ? 'stop' : ''}`} disabled={phase === 'starting' || phase === 'saving'} title={tooltip('recording')} onClick={() => toggleRecording()}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {phase === 'starting' ? 'Starting…' : phase === 'saving' ? 'Saving…' : recording ? 'Stop recording' : 'Start recording'}</button>
     </section>
 
     <div className="preview-column">
@@ -218,14 +294,9 @@ function App() {
         </div>
       </section>
 
-      {/* In the layout flow, so a notice shrinks the preview instead of covering a control. */}
-      <div className="notices">
-        {error && <div className="toast error" role="alert"><OctagonX size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
-        {warnings.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{warnings.join('\n')}</span><button aria-label="Dismiss warning" onClick={() => setWarnings([])}><X size={15}/></button></div>}
-        {captureNotices.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{captureNotices.join('\n')}</span><button aria-label="Dismiss capture notice" onClick={() => setCaptureNotices([])}><X size={15}/></button></div>}
-        {toast && <div className="toast" role="status"><Check size={17}/><span title={toast}>{toast}</span></div>}
-      </div>
+      {notices}
     </div>
+    </>}
     {showWindowPicker && <div className="window-picker-overlay" role="dialog" aria-modal="true" aria-label="Choose a window to capture">
       <section className="window-picker">
         <div className="window-picker-head"><div><p className="eyebrow">WINDOW CAPTURE</p><h2>Choose a window</h2><p>Only visible, non-minimized windows are listed.</p></div><button aria-label="Close" onClick={() => setShowWindowPicker(false)}>×</button></div>

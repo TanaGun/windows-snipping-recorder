@@ -19,6 +19,7 @@ tauri-build = { version = "2.5", features = [] }
 [dependencies]
 tauri = { version = "2.11", features = ["protocol-asset"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wasapi = "0.28"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
@@ -27,7 +28,11 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",
+  "Win32_System_Com",
   "Win32_System_Performance",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_HiDpi",
   "Win32_UI_Input_KeyboardAndMouse",

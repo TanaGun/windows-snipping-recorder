@@ -2,7 +2,7 @@
 
 A **local-only** screen capture and recording utility for **Windows 10 and Windows 11**. The app is called SnipRecord.
 
-**Status: beta (0.2.0-beta.4).** PNG screenshots and MP4 screen recording with optional system audio work. Microphone recording has only been tested briefly, on one laptop. Annotation, history, settings and hotkeys are not implemented.
+**Status: beta (0.2.0-beta.4).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. Annotation, history and a tray icon are not implemented.
 
 ## What works
 
@@ -15,17 +15,45 @@ A **local-only** screen capture and recording utility for **Windows 10 and Windo
 - **MP4 recording** of the whole desktop (all monitors) at up to 30 FPS, using an FFmpeg that you install. With exactly one display that is not rotated, FFmpeg captures with `ddagrab` (Desktop Duplication); otherwise, and if `ddagrab` does not start, with the slower `gdigrab`.
 - **System audio** (on by default) and **microphone** (off every time the app starts) in the recording, each with its own switch. With both on, they are mixed into one AAC track. The microphone is opened only while you record with its switch on. Microphone recording was tested with the built-in microphone of one laptop, in recordings of a few seconds.
 
-Captures are saved automatically as PNG files in `Pictures\SnipRecord\captures`. Recordings are saved in `Pictures\SnipRecord\recordings`.
+Captures are saved automatically as PNG files, by default in `Pictures\SnipRecord\captures`. Recordings go by default to `Pictures\SnipRecord\recordings`.
+
+## Settings
+
+The gear button opens the settings page. Settings are kept in `settings.json` in `%APPDATA%\com.tanagun.windows-snipping-recorder`. If that file is damaged, the defaults are used, a notice says so and the damaged file is kept under another name.
+
+### Save folders
+
+Pictures and recordings each have a folder, with **Change**, **Open folder** and **Use default**. A folder is accepted only if SnipRecord can create and remove a file in it. New files go directly into it; files already saved are not moved. A change during a recording applies to the next one.
+
+If a chosen folder is not available (for example a removed USB stick), a capture or recording does not start and the app says why. If a finished picture cannot be written there, it is saved in the default folder and a notice says so.
+
+### Keyboard shortcuts
+
+Shortcuts work system-wide, **only while SnipRecord is open**, also when it is minimised.
+
+| Action | Default |
+|---|---|
+| Region | Ctrl+Alt+1 |
+| Active window | Ctrl+Alt+2 |
+| Full screen | Ctrl+Alt+3 |
+| Scrolling | Ctrl+Alt+4 |
+| Start / stop recording | Ctrl+Alt+5 |
+
+Each can be changed, cleared or reset. A combination needs Ctrl, Alt or Win; function keys and Print Screen also work alone, F12 does not. A shortcut does what the button does, with the same delay and sound switches. **Active window** captures the window in front without the list; if SnipRecord itself is in front, it takes the next window behind it. During a capture or while a recording starts or saves, shortcuts are ignored. While recording, the window title and taskbar show it.
 
 ## Not implemented
 
 - Annotation.
-- History, settings, hotkeys and a tray icon.
+- History and a tray icon.
 - Recording a single region or window.
 - Choosing a monitor.
 
 ## Limitations
 
+- A shortcut that another program or Windows already holds cannot be used; SnipRecord says so and marks it in Settings. Programs that run as administrator, and games that read the keyboard directly, may keep shortcuts from arriving; this was not tested.
+- On Windows 11, Print Screen may open Snipping Tool even though SnipRecord accepted it. Windows has a setting for this under Accessibility, Keyboard; the effect of turning it off was not tested.
+- Shortcut names follow the US layout's key positions. Only synthetic key presses were used in tests; keyboard layouts other than the test PC's were not tried. On layouts with AltGr, a Ctrl+Alt shortcut can collide with typing a character.
+- A capture started by shortcut while SnipRecord is minimised brings its window back to show the result.
 - Scrolling capture is vertical only, works on the primary display, and goes only downwards from the current position (scroll to the top first to get a whole page). The area must be at least 120 x 160 pixels.
 - It stops early, with a notice, when it cannot join two pictures reliably, for example with animated or changing content (carousels, video, rotating ads, feeds that insert items while you scroll), a pop-up over the page, content that loads slowly (images that appear more than about half a second late) or content that repeats exactly. Close pop-ups and permission requests before you start: a browser permission request over the area stops it at once. Endless pages run until the height limit (30,000 px, less for very wide areas) or Esc. Check the result of important captures.
 - A bar, box or button that floats over the lower half of the area is kept once, at the end of the picture. One that floats higher up can appear more than once.
@@ -98,7 +126,7 @@ To check a download in PowerShell, compare the output of `Get-FileHash <installe
 ## Roadmap
 
 1. Test microphone recording with more devices and longer recordings.
-2. Hotkeys, tray icon, history and settings.
+2. Tray icon and history.
 3. Annotation.
 4. v1.0.
 
