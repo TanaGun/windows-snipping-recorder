@@ -2,17 +2,25 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
-  AppWindow, Check, ChevronDown, CircleDot, Copy, Image, Monitor, Scissors, ShieldCheck,
+  AppWindow, Check, ChevronDown, CircleDot, Copy, Image, Mic, Monitor, MoveVertical, OctagonX, Scissors, ShieldCheck,
   StopCircle, Timer, TriangleAlert, Video, X
 } from 'lucide-react'
 import { RegionOverlay } from './components/RegionOverlay'
 import { formatDuration } from './formatDuration'
 import './styles/app.css'
 
-type CaptureSource = 'Region' | 'Window' | 'Full screen'
+type CaptureSource = 'Region' | 'Window' | 'Full screen' | 'Scrolling'
 type NativeCapture = { path: string; width: number; height: number }
+type ScrollCapture = NativeCapture & { notices: string[] }
 type CaptureWindow = { handle: number; title: string; width: number; height: number }
-type NativeRecording = { path: string }
+type NativeRecording = { path: string; warnings: string[] }
+type RecordingPhase = 'idle' | 'starting' | 'recording' | 'saving'
+
+// Only system audio is remembered: the microphone is always off when the app starts.
+const systemAudioKey = 'sniprecord.systemAudio'
+const recordingTitles: Record<RecordingPhase, string> = {
+  idle: 'Record your screen', starting: 'Starting…', recording: 'Recording', saving: 'Saving…'
+}
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
 
@@ -20,6 +28,7 @@ const sources: { label: CaptureSource; icon: typeof Scissors; hint: string }[] =
   { label: 'Region', icon: Scissors, hint: 'Drag anywhere on display 1' },
   { label: 'Window', icon: AppWindow, hint: 'Choose an app window' },
   { label: 'Full screen', icon: Monitor, hint: 'Capture display 1' },
+  { label: 'Scrolling', icon: MoveVertical, hint: 'Long pages as one image' },
 ]
 
 const delays = [0, 3, 5, 10]
@@ -30,7 +39,11 @@ function App() {
   const [delaySecs, setDelaySecs] = useState(0)
   const [showDelays, setShowDelays] = useState(false)
 
-  const [recording, setRecording] = useState(false)
+  const [phase, setPhase] = useState<RecordingPhase>('idle')
+  const [systemAudio, setSystemAudio] = useState(() => localStorage.getItem(systemAudioKey) !== 'false')
+  const [microphone, setMicrophone] = useState(false)
+  const [warnings, setWarnings] = useState<string[]>([])
+  const recording = phase === 'recording'
   const [seconds, setSeconds] = useState(0)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
@@ -38,7 +51,9 @@ function App() {
   const [capture, setCapture] = useState<NativeCapture | null>(null)
   const [windows, setWindows] = useState<CaptureWindow[]>([])
   const [showWindowPicker, setShowWindowPicker] = useState(false)
+  const [captureNotices, setCaptureNotices] = useState<string[]>([])
 
+  useEffect(() => { localStorage.setItem(systemAudioKey, String(systemAudio)) }, [systemAudio])
   useEffect(() => {
     if (!recording) return
     // Measured from the clock: timers slow down while the window is hidden for a capture.
@@ -60,22 +75,43 @@ function App() {
     recordingPending.current = true
     try {
       if (recording) {
+        setPhase('saving')
         const result = await invoke<NativeRecording>('stop_screen_recording')
-        setRecording(false)
+        setPhase('idle')
+        setWarnings(result.warnings)
         setToast(`Saved MP4 locally: ${result.path}`)
       } else {
-        await invoke<NativeRecording>('start_screen_recording')
+        setPhase('starting')
+        setWarnings([])
+        setError((previous) => previous.startsWith('Recording') ? '' : previous)
+        await invoke<NativeRecording>('start_screen_recording', { systemAudio, microphone })
         setSeconds(0)
-        setRecording(true)
-        setToast('Recording screen locally, without sound')
+        setPhase('recording')
+        const sources = systemAudio && microphone ? 'screen, system audio and microphone'
+          : systemAudio ? 'screen and system audio'
+          : microphone ? 'screen and microphone' : 'screen, without sound,'
+        setToast(`Recording ${sources} locally`)
       }
     } catch (error) {
-      setRecording(false)
+      setPhase('idle')
       setError(`Recording failed: ${String(error)}`)
     } finally {
       recordingPending.current = false
     }
   }
+
+  // The recording can end without a click, when FFmpeg dies. Stopping then returns the reason.
+  const stopRef = useRef(toggleRecording)
+  stopRef.current = toggleRecording
+  useEffect(() => {
+    if (!recording) return
+    let current = true
+    const id = window.setInterval(async () => {
+      const running = await invoke<boolean>('recording_running')
+      if (current && !running) void stopRef.current()
+    }, 500)
+    return () => { current = false; window.clearInterval(id) }
+  }, [recording])
 
   // State updates arrive after a re-render, too late to stop a double submit.
   const capturePending = useRef(false)
@@ -92,8 +128,9 @@ function App() {
       setCapturing(false)
     }
   }
-  const showCapture = (result: NativeCapture) => {
+  const showCapture = (result: NativeCapture, notices: string[] = []) => {
     setCapture(result)
+    setCaptureNotices(notices)
     setToast(`Saved ${result.width} × ${result.height} PNG locally`)
   }
   const takeCapture = () => {
@@ -111,6 +148,10 @@ function App() {
         const result = await invoke<NativeCapture | null>('capture_region', { delaySecs })
         if (result) showCapture(result)
         else setToast('Region capture cancelled')
+      } else if (source === 'Scrolling') {
+        const result = await invoke<ScrollCapture | null>('capture_scrolling', { delaySecs })
+        if (result) showCapture(result, result.notices)
+        else setToast('Scrolling capture cancelled')
       } else {
         showCapture(await invoke<NativeCapture>('capture_screen', { delaySecs }))
       }
@@ -152,12 +193,16 @@ function App() {
     <section className="record-card">
       <div>
         <div className="record-head">
-          <h2>{recording ? 'Recording in progress' : 'Record your screen'}</h2>
-          <span className={recording ? 'recording-badge live' : 'recording-badge'}><CircleDot size={13}/>{recording ? formatDuration(seconds) : 'Ready'}</span>
+          <h2>{recordingTitles[phase]}</h2>
+          <span className={recording ? 'recording-badge live' : 'recording-badge'}><CircleDot size={13}/>{recording || phase === 'saving' ? formatDuration(seconds) : phase === 'starting' ? 'Wait' : 'Ready'}</span>
+          {microphone && (recording || phase === 'starting') && <span className="recording-badge live"><Mic size={13}/>Mic on</span>}
         </div>
-        <p>Records the whole desktop (all monitors) as MP4 at 30 FPS, without sound. FFmpeg must be installed.</p>
+        <p>Whole desktop (all monitors), MP4 at up to 30 FPS. Needs FFmpeg.</p>
       </div>
-      <button className={`record-button ${recording ? 'stop' : ''}`} onClick={toggleRecording}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {recording ? 'Stop recording' : 'Start recording'}</button>
+      <div className="audio-toggles">
+        {([['System audio', systemAudio, setSystemAudio], ['Microphone', microphone, setMicrophone]] as const).map(([label, on, set]) => <button key={label} type="button" role="switch" aria-checked={on} className="toggle" disabled={phase !== 'idle'} onClick={() => set(!on)}><span className="toggle-track" aria-hidden="true"/>{label}</button>)}
+      </div>
+      <button className={`record-button ${recording ? 'stop' : ''}`} disabled={phase === 'starting' || phase === 'saving'} onClick={toggleRecording}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {phase === 'starting' ? 'Starting…' : phase === 'saving' ? 'Saving…' : recording ? 'Stop recording' : 'Start recording'}</button>
     </section>
 
     <div className="preview-column">
@@ -168,14 +213,16 @@ function App() {
         </div>
         <div className="preview-body">
           {capture
-            ? <><div className="preview-frame"><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/></div><p className="saved-path" title={capture.path}>Saved to {capture.path}</p></>
+            ? <><div className={`preview-frame ${capture.height > capture.width * 1.5 ? 'tall' : ''}`} key={capture.path}><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/></div><p className="saved-path" title={capture.path}>Saved to {capture.path}</p></>
             : <div className="preview-empty"><Image size={28}/><p>No capture yet</p></div>}
         </div>
       </section>
 
       {/* In the layout flow, so a notice shrinks the preview instead of covering a control. */}
       <div className="notices">
-        {error && <div className="toast error" role="alert"><TriangleAlert size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
+        {error && <div className="toast error" role="alert"><OctagonX size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
+        {warnings.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{warnings.join('\n')}</span><button aria-label="Dismiss warning" onClick={() => setWarnings([])}><X size={15}/></button></div>}
+        {captureNotices.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{captureNotices.join('\n')}</span><button aria-label="Dismiss capture notice" onClick={() => setCaptureNotices([])}><X size={15}/></button></div>}
         {toast && <div className="toast" role="status"><Check size={17}/><span title={toast}>{toast}</span></div>}
       </div>
     </div>

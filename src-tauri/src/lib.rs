@@ -1,6 +1,8 @@
+pub mod audio;
 mod capture;
 mod recording;
 mod region;
+mod scroll;
 
 use std::{
     path::PathBuf,
@@ -66,12 +68,14 @@ pub fn run() {
             capture::copy_capture_to_clipboard,
             capture::list_capture_windows,
             region::capture_region,
+            region::capture_scrolling,
             region::region_frame_info,
             region::region_overlay_ready,
             region::complete_region,
             region::cancel_region,
             recording::start_screen_recording,
             recording::stop_screen_recording,
+            recording::recording_running,
             recording::recording_capability
         ])
         .build(tauri::generate_context!())

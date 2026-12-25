@@ -15,12 +15,17 @@ use tauri::{
 
 use crate::{
     cache_dir,
-    capture::{begin_capture, primary_display_image, save_image, CaptureResult},
+    capture::{
+        begin_capture, disable_transitions, primary_display_image, save_image, scrolling_image,
+        wait_until_gone, Area, CaptureResult, CaptureSession,
+    },
     timestamp,
 };
 
 const OVERLAY: &str = "region-overlay";
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Smallest area for a scrolling capture: room to scroll with a wide overlap.
+const SCROLL_MINIMUM: (u32, u32) = (120, 160);
 
 type PixelRect = (u32, u32, u32, u32);
 
@@ -37,6 +42,7 @@ struct Session {
     frame: Arc<RgbaImage>,
     path: PathBuf,
     events: Sender<OverlayEvent>,
+    scrolling: bool,
 }
 
 /// The active region session. The lock is never held across an await or a window call.
@@ -130,6 +136,8 @@ fn open_overlay(
         .visible(false)
         .build()
         .map_err(|error| format!("Could not open the region overlay: {error}"))?;
+    // The screen is captured again right after a scrolling selection.
+    disable_transitions(&overlay);
     overlay.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             let _ = events.try_send(OverlayEvent::Cancelled);
@@ -161,15 +169,24 @@ async fn wait_for_selection(
     Err("The region overlay stopped unexpectedly.".into())
 }
 
-#[tauri::command]
-pub async fn capture_region(
-    app: AppHandle,
+struct Selection {
+    /// Keeps the main window hidden until dropped.
+    capture: CaptureSession,
+    frame: Arc<RgbaImage>,
+    rect: PixelRect,
+    overlay: Option<isize>,
+}
+
+/// Let the user drag over a picture of the display. `None` means cancelled.
+async fn select_area(
+    app: &AppHandle,
     delay_secs: u64,
-) -> Result<Option<CaptureResult>, String> {
+    scrolling: bool,
+) -> Result<Option<Selection>, String> {
     let handle = app.clone();
-    // `_capture` restores the main window when dropped; it is declared before the
+    // `capture` restores the main window when dropped; it is declared before the
     // overlay cleanup so that it drops after it.
-    let (_capture, frame, path) = spawn_blocking(move || {
+    let (capture, frame, path) = spawn_blocking(move || {
         let capture = begin_capture(&handle, delay_secs)?;
         let frame = primary_display_image()?;
         let path = write_frame(&handle, &frame)?;
@@ -187,21 +204,86 @@ pub async fn capture_region(
         frame: frame.clone(),
         path,
         events: events.clone(),
+        scrolling,
     });
-    open_overlay(&app, frame.dimensions(), events.clone())?;
+    open_overlay(app, frame.dimensions(), events.clone())?;
     thread::spawn(move || {
         thread::sleep(READY_TIMEOUT);
         let _ = events.try_send(OverlayEvent::ReadyTimeout);
     });
 
     let selection = wait_for_selection(&mut received).await?;
+    let overlay = app
+        .get_webview_window(OVERLAY)
+        .and_then(|overlay| overlay.hwnd().ok())
+        .map(|hwnd| hwnd.0 as isize);
     drop(cleanup);
-    let Some((x, y, width, height)) = selection else {
+    Ok(selection.map(|rect| Selection {
+        capture,
+        frame,
+        rect,
+        overlay,
+    }))
+}
+
+#[tauri::command]
+pub async fn capture_region(
+    app: AppHandle,
+    delay_secs: u64,
+) -> Result<Option<CaptureResult>, String> {
+    let Some(selection) = select_area(&app, delay_secs, false).await? else {
         return Ok(None);
     };
     spawn_blocking(move || {
+        let Selection {
+            capture: _capture,
+            frame,
+            rect: (x, y, width, height),
+            ..
+        } = selection;
         let cropped = imageops::crop_imm(&*frame, x, y, width, height).to_image();
         save_image(&app, &cropped).map(Some)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScrollResult {
+    #[serde(flatten)]
+    capture: CaptureResult,
+    notices: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn capture_scrolling(
+    app: AppHandle,
+    delay_secs: u64,
+) -> Result<Option<ScrollResult>, String> {
+    let Some(selection) = select_area(&app, delay_secs, true).await? else {
+        return Ok(None);
+    };
+    spawn_blocking(move || {
+        let Selection {
+            capture: _capture,
+            rect: (x, y, width, height),
+            overlay,
+            ..
+        } = selection;
+        if let Some(overlay) = overlay {
+            wait_until_gone(overlay);
+        }
+        let (image, notices) = scrolling_image(Area {
+            x: x as i32,
+            y: y as i32,
+            width: width as i32,
+            height: height as i32,
+        })?;
+        Ok(Some(ScrollResult {
+            capture: save_image(&app, &image)?,
+            notices,
+        }))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -213,6 +295,7 @@ pub struct FrameInfo {
     path: String,
     width: u32,
     height: u32,
+    scrolling: bool,
 }
 
 #[tauri::command]
@@ -222,6 +305,7 @@ pub fn region_frame_info(state: State<'_, RegionState>) -> Result<FrameInfo, Str
         path: session.path.to_string_lossy().to_string(),
         width: session.frame.width(),
         height: session.frame.height(),
+        scrolling: session.scrolling,
     })
 }
 
@@ -269,6 +353,12 @@ pub fn complete_region(
         session.frame.dimensions(),
     )
     .ok_or_else(|| "Selection is too small. Drag a larger area.".to_string())?;
+    if session.scrolling && (pixels.2 < SCROLL_MINIMUM.0 || pixels.3 < SCROLL_MINIMUM.1) {
+        return Err(format!(
+            "Selection is too small for scrolling. Drag at least {} × {} pixels.",
+            SCROLL_MINIMUM.0, SCROLL_MINIMUM.1
+        ));
+    }
     let _ = session.events.try_send(OverlayEvent::Selected(pixels));
     Ok(())
 }

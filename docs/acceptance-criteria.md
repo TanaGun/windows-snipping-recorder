@@ -2,7 +2,7 @@
 
 Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 
-"Met" means met on the tested setup: Windows 11 at 100% display scale. 150% scale was only simulated in the WebView. Nothing has been tested on Windows 10 or on a clean machine.
+"Met" means met on the tested setup: Windows 11 at 100% display scale, and for scrolling capture and recording also one laptop at 150%. Otherwise 150% was only simulated in the WebView. Nothing has been tested on Windows 10 or on a clean machine.
 
 ## A. Screenshots
 
@@ -16,15 +16,25 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-06 | The user can choose which monitor to capture. | ⬜ |
 | C-07 | A capture can be annotated. | ⬜ |
 | C-08 | Protected content yields an explicit error. | ⬜ (not detected; it can come out black) |
+| C-09 | Scrolling capture saves content longer than the screen as one PNG, with every row once and in order. | 🚧 (Chrome only: local test pages; five public pages at 100% and 150% browser scale reach the end or the height limit; at 150% also Blognone complete, Pantip, Sanook, Thai Wikipedia and JIB partly, where content changes, and Thai PBS not past its pop-up; reflowing pages can gain or lose pixels; other programs untested; vertical, primary display, from the current position) |
+| C-10 | Sticky headers and footers appear once. | 🚧 (unit tests, one local test page and public pages; sticky side columns can repeat) |
+| C-11 | When pictures cannot be joined reliably, scrolling stops, saves the certain part and says so. | 🚧 (unit tests, one slow-loading page and public pages with changing content or pop-ups) |
+| C-12 | Esc, mouse movement or another window in front stops scrolling and saves what was captured. | 🚧 (Esc and mouse movement tested; a permission request seen once on a public page; another program in front by source review) |
 
 ## B. Recording
 
 | ID | Criterion | Status |
 |---|---|---|
-| V-01 | The desktop is recorded to MP4 at 30 FPS without audio, using a user-installed FFmpeg. | ✅ (one monitor only; more monitors untested) |
+| V-01 | The desktop is recorded to MP4 at up to 30 FPS, with or without audio, using a user-installed FFmpeg. | ✅ (one monitor only, with `ddagrab`; more monitors and rotated displays use `gdigrab` and are untested) |
 | V-02 | A single region or window can be recorded. | ⬜ |
-| V-03 | System audio is recorded in sync with video. | ⬜ |
-| V-04 | Microphone audio is recorded, alone or mixed with system audio. | ⬜ |
+| V-03 | System audio is recorded in sync with video. | 🚧 (within 100 ms in six of eight 290 s recordings on one PC, the others had a moment of 108 and 423 ms; within 43 ms in 36 s and across a screen lock on one laptop; with `ddagrab` the sound runs about 40 to 60 ms ahead of the picture on average; hours-long recordings and device changes untested) |
+| V-04 | Microphone audio is recorded, alone or mixed with system audio. | ✅ (built-in microphone of one laptop, recordings of a few seconds; levels were measured, sound quality was not judged) |
+| V-05 | The microphone is off when the app starts and is opened only while recording with its switch on. | ✅ (source review; on one laptop Windows reported the microphone as closed after each recording) |
+| V-06 | If a requested audio device cannot be opened, nothing is recorded and the reason is shown. | ✅ (missing microphone; access denied untested) |
+| V-07 | If adding the sound fails, the video is kept and the user is told it has no sound. | ✅ |
+| V-08 | If FFmpeg exits during a recording, the app releases the audio devices, saves what it can and shows the error without a click. | ✅ (tested by ending FFmpeg; a full disk is untested) |
+| V-09 | With one upright display, a recording gets close to 30 different frames per second. | ✅ (27 to 30 on one test PC, 30 on one laptop) |
+| V-10 | A recording survives a temporary loss of the desktop, with sound in sync. | 🚧 (a display mode reset, simulated losses and one screen lock with sign-in; UAC prompt and Ctrl+Alt+Del untested; frames are also recorded while the PC is locked, their content was not examined) |
 
 ## C. Desktop features
 
@@ -47,7 +57,7 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | ID | Criterion | Status |
 |---|---|---|
 | R-01 | The app works on Windows 10 and Windows 11. | 🚧 (Windows 11 only tested) |
-| R-02 | A `v*` tag builds and publishes the installer with checksums. | 🚧 (workflow written; not yet run) |
+| R-02 | A `v*` tag builds and publishes the installer with checksums. | ✅ (used for 0.2.0-beta.3) |
 | R-03 | The NSIS installer produces a working app on clean Windows 10/11. | ⬜ (not tested) |
 | R-04 | Installers are code signed. | ⬜ |
 
