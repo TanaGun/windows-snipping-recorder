@@ -25,14 +25,16 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 
 | ID | Criterion | Status |
 |---|---|---|
-| V-01 | The desktop is recorded to MP4 at up to 30 FPS, with or without audio, using a user-installed FFmpeg. | ✅ (one monitor only; more monitors untested) |
+| V-01 | The desktop is recorded to MP4 at up to 30 FPS, with or without audio, using a user-installed FFmpeg. | ✅ (one monitor only, with `ddagrab`; more monitors and rotated displays use `gdigrab` and are untested) |
 | V-02 | A single region or window can be recorded. | ⬜ |
-| V-03 | System audio is recorded in sync with video. | 🚧 (within 100 ms in recordings of about 75 s on one PC; long recordings and device changes untested) |
-| V-04 | Microphone audio is recorded, alone or mixed with system audio. | 🚧 (implemented; not yet tested with a real microphone) |
-| V-05 | The microphone is off when the app starts and is opened only while recording with its switch on. | 🚧 (by source review; not tested with a real device) |
+| V-03 | System audio is recorded in sync with video. | 🚧 (within 100 ms in a 290 s recording and across interruptions on one PC; with `ddagrab` the sound ran about 20 to 90 ms ahead of the picture; hours-long recordings and device changes untested) |
+| V-04 | Microphone audio is recorded, alone or mixed with system audio. | ✅ (built-in microphone of one laptop, recordings of a few seconds; levels were measured, sound quality was not judged) |
+| V-05 | The microphone is off when the app starts and is opened only while recording with its switch on. | ✅ (source review; on one laptop Windows reported the microphone as closed after each recording) |
 | V-06 | If a requested audio device cannot be opened, nothing is recorded and the reason is shown. | ✅ (missing microphone; access denied untested) |
 | V-07 | If adding the sound fails, the video is kept and the user is told it has no sound. | ✅ |
 | V-08 | If FFmpeg exits during a recording, the app releases the audio devices, saves what it can and shows the error without a click. | ✅ (tested by ending FFmpeg; a full disk is untested) |
+| V-09 | With one upright display, a recording gets close to 30 different frames per second. | 🚧 (27 to 30 on one test PC; the app has not been measured on a laptop) |
+| V-10 | A recording survives a temporary loss of the desktop, with sound in sync. | 🚧 (a real display mode reset and simulated losses; UAC prompt, Ctrl+Alt+Del and lock screen untested) |
 
 ## C. Desktop features
 

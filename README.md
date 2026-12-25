@@ -14,8 +14,8 @@ The scrolling capture and the audio described here are in the source code and ar
 - **Scrolling capture** of content longer than the screen, such as a web page, as one tall PNG. Drag over the area that scrolls; SnipRecord scrolls down by itself. Esc stops and saves what was captured.
 - A capture delay of 3, 5 or 10 seconds.
 - Preview of the latest capture, and copy to the clipboard.
-- **MP4 recording** of the whole desktop (all monitors) at up to 30 FPS, using an FFmpeg that you install.
-- **System audio** (on by default) and **microphone** (off every time the app starts) in the recording, each with its own switch. With both on, they are mixed into one AAC track. The microphone is opened only while you record with its switch on. Microphone recording is implemented but not yet tested with a real device.
+- **MP4 recording** of the whole desktop (all monitors) at up to 30 FPS, using an FFmpeg that you install. With exactly one display that is not rotated, FFmpeg captures with `ddagrab` (Desktop Duplication); otherwise, and if `ddagrab` does not start, with the slower `gdigrab`.
+- **System audio** (on by default) and **microphone** (off every time the app starts) in the recording, each with its own switch. With both on, they are mixed into one AAC track. The microphone is opened only while you record with its switch on. Microphone recording was tested with the built-in microphone of one laptop, in recordings of a few seconds.
 
 Captures are saved automatically as PNG files in `Pictures\SnipRecord\captures`. Recordings are saved in `Pictures\SnipRecord\recordings`.
 
@@ -40,13 +40,16 @@ Captures are saved automatically as PNG files in `Pictures\SnipRecord\captures`.
 - A window that stays on top of the area appears in the picture.
 - Images over 50 million pixels are saved but cannot be copied.
 - Screenshots use Windows GDI and `PrintWindow`, not Windows Graphics Capture.
+- With one display, a display connected during a recording is not added to it.
+- With `ddagrab`, a change of display mode interrupts the picture, and according to Windows so do a UAC prompt, Ctrl+Alt+Del and the lock screen. SnipRecord is built to keep recording sound, hold the picture still and go on when the desktop is back. If the desktop stays away for 5 minutes, or the screen size or rotation changes, the recording ends and what was recorded is saved. If you press Stop or close the app before the desktop is back, or the recording ends during the gap, the file ends where the picture was lost, without the sound recorded after that. A real display mode reset was tested; the UAC prompt, Ctrl+Alt+Del and the lock screen were not.
+- Different screen frames per second in the file, measured on one test PC (1280x1024) with a 60 FPS clip playing: about 22 to 24 with `gdigrab` and 27 to 30 with `ddagrab`. A laptop (1920x1200) measured about 21 to 23 with the earlier `gdigrab` version of the app and 30 with `ddagrab` run directly in FFmpeg. The app with `ddagrab` has not been measured on that laptop.
 - Sound comes from the Windows default devices at the moment recording starts. If you switch to another device during a recording, the app does not follow it. If the device is disconnected, the video continues and the rest of that source is silent, with a warning.
 - Sound is added after you press Stop, so long recordings take longer to save. Closing the app while recording saves first, and the process stays until that is done.
-- During a recording, the video is in `recording-<time>.video.mp4` and any raw audio is in the app cache folder (about 1.4 GB per hour per source). Saving needs free disk space for a second copy of the video. If adding the sound fails, you keep the video without sound.
-- If FFmpeg stops by itself (for example it crashes or the disk is full), the recording ends and the app says what was saved. The last few seconds are lost. A recording that is only a few seconds old may have no usable video; then only the sound is saved, as `.m4a`. If SnipRecord itself crashes, the `.video.mp4` file is left behind and can usually be played.
+- During a recording, the video is in `recording-<time>.video.mp4` (after an interruption also `.video-2.mp4` and so on, joined when you press Stop) and any raw audio is in the app cache folder (about 1.4 GB per hour per source). Saving needs free disk space for a second copy of the video. If adding the sound fails, you keep the video without sound.
+- If FFmpeg stops by itself (for example it crashes or the disk is full), the recording ends and the app says what was saved. The last few seconds are lost. A recording that is only a few seconds old may have no usable video; then only the sound is saved, as `.m4a`. If SnipRecord itself crashes, the `.video.mp4` files are left behind and can usually be played.
 - DRM or otherwise protected content is not specially detected. It can come out black, without an error message.
 - Installers are unsigned, so Windows SmartScreen may warn before running them.
-- Tested on Windows 11 at 100% display scale. 150% scale was only simulated in the WebView. Not tested on Windows 10 or on a clean machine. Recording with more than one monitor has not been tested.
+- Tested on Windows 11 at 100% display scale. At 150%, scrolling capture and short recordings were tested on one laptop; the rest was only simulated in the WebView. Not tested on Windows 10 or on a clean machine. Recording with more than one monitor, on a rotated display or on a PC with two graphics adapters has not been tested.
 
 ## Privacy
 

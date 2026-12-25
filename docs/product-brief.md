@@ -34,10 +34,10 @@ Users who want to capture or record part of their work locally should have an op
 - Region (primary display), window and full-screen PNG capture, with a delay.
 - Preview and copy to the clipboard.
 - Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
-- MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs.
+- MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).
 
-**Implemented, not yet tested with a real device:** microphone recording, alone or mixed with system audio (off every time the app starts).
+**Implemented, tested only briefly on one laptop:** microphone recording, alone or mixed with system audio (off every time the app starts).
 
 **Not implemented:** annotation, history, settings, hotkeys, tray icon, region or window recording, choosing a monitor.
 
@@ -47,8 +47,8 @@ A Tauri 2 shell hosts a React + TypeScript interface. Rust code does the native 
 
 - **Screenshots:** Windows GDI, and `PrintWindow` for windows. Windows Graphics Capture is not used.
 - **Scrolling capture:** GDI pictures of the chosen area between mouse-wheel input (`SendInput`), joined by comparing pixel rows (`scroll.rs`). No hooks, extensions or injection into other programs.
-- **Recording:** an external FFmpeg process (`gdigrab` input, H.264 output).
-- **Audio:** WASAPI (loopback for system audio) in shared mode, one thread per source, written as raw PCM to the app cache. Packet timestamps keep it on the clock. After Stop, FFmpeg aligns it with the first video frame and adds it as AAC without re-encoding the video.
+- **Recording:** an external FFmpeg process with H.264 output. The input is `ddagrab` (Desktop Duplication) with exactly one display that is not rotated, otherwise, or if it does not start, `gdigrab`. A UAC prompt, the lock screen or a display mode change interrupts `ddagrab`: the audio keeps running, FFmpeg is restarted when the desktop is back, and the parts are joined at Stop without re-encoding. After 5 minutes, or if the screen size changes, the recording ends and is saved.
+- **Audio:** WASAPI (loopback for system audio) in shared mode, one thread per source, written as raw PCM to the app cache. Packet timestamps keep it on the clock. After Stop, FFmpeg aligns it with the measured time of the first video frame and adds it as AAC without re-encoding the video.
 
 DRM or otherwise protected content is not specially detected and can come out black. The app does not attempt to bypass any protection.
 
@@ -71,7 +71,8 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 ## 9. Risks & open questions
 
-- Audio/video sync was measured only on one PC with recordings of about 75 seconds. Long recordings and audio device changes during a recording have not been tested.
+- Audio/video sync was measured only on one PC with recordings of up to 290 seconds. Hours-long recordings and audio device changes during a recording have not been tested.
+- On one test PC (1280x1024) the app recorded 22 to 24 different frames per second with `gdigrab` and 27 to 30 with `ddagrab`. UAC prompts and the lock screen have not been tested with `ddagrab`.
 - Behaviour with protected content has not been surveyed.
 - Recording performance on mid-range hardware has not been measured.
 - Installers are unsigned, so SmartScreen may warn.

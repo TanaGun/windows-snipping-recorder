@@ -12,6 +12,13 @@ use std::{
 
 use serde::Serialize;
 use tauri::AppHandle;
+use windows::{
+    core::PCWSTR,
+    Win32::{
+        Graphics::Gdi::{EnumDisplaySettingsW, DEVMODEW, DMDO_DEFAULT, ENUM_CURRENT_SETTINGS},
+        UI::WindowsAndMessaging::{GetSystemMetrics, SM_CMONITORS},
+    },
+};
 
 use crate::{
     audio::{self, Report, SourceKind},
@@ -28,6 +35,15 @@ const DURATION_TIMEOUT: Duration = Duration::from_secs(30);
 const WATCH_INTERVAL: Duration = Duration::from_millis(200);
 /// How long after spawning FFmpeg the first frame is assumed to be, if its log has no time.
 const ASSUMED_VIDEO_DELAY: f64 = 0.2;
+/// How long ddagrab may take to deliver its first frame. It needs about 0.2 s, and by
+/// itself would wait for ever.
+const FIRST_FRAME_LIMIT: Duration = Duration::from_secs(3);
+/// The pause between attempts to capture a desktop that is not available.
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
+/// A desktop that stays away this long ends the recording. An unanswered UAC prompt closes
+/// itself after 2 minutes.
+const LOST_LIMIT: Duration = Duration::from_secs(5 * 60);
+const SIZE_CHANGED: &str = "The screen size or rotation changed, so the recording ended early.";
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,14 +59,56 @@ pub struct RecordingResult {
     pub warnings: Vec<String>,
 }
 
-struct ActiveRecording {
-    child: Child,
-    /// What FFmpeg writes: a fragmented MP4, readable even if FFmpeg dies. Stopping turns
-    /// it into `path`, adding the audio if there is any.
+/// What takes the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grabber {
+    /// Desktop Duplication: a real 30 frames per second, of one display.
+    Ddagrab,
+    /// Slower, but records every display.
+    Gdigrab,
+}
+
+/// One video file. A recording has several if the desktop was away for a while.
+struct Part {
     video: PathBuf,
+    /// The first frame, in seconds after the origin of the recording, if it is known yet.
+    start: Option<f64>,
+}
+
+/// A ddagrab recording that is waiting for the desktop to come back.
+struct Lost {
+    since: Instant,
+    /// When the last attempt to capture again began.
+    tried: Instant,
+}
+
+/// What FFmpeg reports once ddagrab delivers frames.
+#[derive(Debug, PartialEq)]
+struct Ready {
+    /// Wall-clock time of the first frame.
+    start: f64,
+    size: (u32, u32),
+}
+
+struct ActiveRecording {
+    /// The FFmpeg writing the last part or, while the desktop is lost, the one trying to
+    /// write the next.
+    child: Option<Child>,
+    grabber: Grabber,
+    /// What FFmpeg writes: fragmented MP4, readable even if FFmpeg dies. Stopping turns
+    /// them into `path`, adding the audio if there is any. Never empty.
+    parts: Vec<Part>,
+    lost: Option<Lost>,
+    /// The size of a ddagrab picture, which every part must have.
+    size: (u32, u32),
+    /// Why the recording has to end, if the capture could not go on.
+    failure: Option<String>,
     path: PathBuf,
     log: PathBuf,
     cache: PathBuf,
+    /// Time zero of the audio and of `Part::start`, on the monotonic clock and as wall time.
+    origin: Instant,
+    origin_unix: f64,
     spawned_unix: f64,
     audio: Option<audio::Session>,
 }
@@ -132,19 +190,9 @@ fn check_ffmpeg() -> Result<(), String> {
     }
 }
 
-fn recording_args(output: &Path) -> Vec<OsString> {
+/// The arguments after the input, the same for both ways of capturing.
+fn capture_args(input: &[&str], output: &Path) -> Vec<OsString> {
     let options = [
-        "-y",
-        // Keeps the progress counter from growing the log file.
-        "-nostats",
-        "-f",
-        "gdigrab",
-        "-framerate",
-        "30",
-        "-draw_mouse",
-        "1",
-        "-i",
-        "desktop",
         // yuv420p needs even dimensions.
         "-vf",
         "crop=trunc(iw/2)*2:trunc(ih/2)*2",
@@ -163,18 +211,154 @@ fn recording_args(output: &Path) -> Vec<OsString> {
         "-flush_packets",
         "1",
     ];
-    let mut args: Vec<OsString> = options.iter().map(OsString::from).collect();
+    // -nostats keeps the progress counter from growing the log file.
+    let mut args: Vec<OsString> = ["-y", "-nostats"]
+        .iter()
+        .chain(input)
+        .chain(&options)
+        .map(OsString::from)
+        .collect();
     args.push(output.into());
     args
 }
 
-/// The wall-clock time of the first frame, which gdigrab reports as the input start time.
+/// Records every display with gdigrab.
+fn recording_args(output: &Path) -> Vec<OsString> {
+    let input = [
+        "-f",
+        "gdigrab",
+        "-framerate",
+        "30",
+        "-draw_mouse",
+        "1",
+        "-i",
+        "desktop",
+    ];
+    capture_args(&input, output)
+}
+
+/// Records the only display with ddagrab.
+///
+/// The clock: ddagrab stamps each frame with the time since its first one on a monotonic
+/// clock, starting at zero. `setpts` adds the wall-clock time of the first frame once, so
+/// that FFmpeg reports when that frame was taken, while the spacing of all the others stays
+/// monotonic. The audio follows the performance counter, so a correction of the wall clock
+/// during a long recording moves neither of them.
+///
+/// `setparams` removes the colour tags that only ddagrab would add to the file.
+fn ddagrab_args(output: &Path) -> Vec<OsString> {
+    let input = [
+        "-f",
+        "lavfi",
+        "-i",
+        "ddagrab=framerate=30:draw_mouse=1,\
+         setpts='PTS+st(0,if(eq(N,0),RTCTIME/(TB*1000000)-PTS,ld(0)))',\
+         hwdownload,format=bgra,\
+         setparams=range=unknown:color_primaries=unknown:color_trc=unknown:colorspace=unknown",
+    ];
+    capture_args(&input, output)
+}
+
+/// ddagrab takes one display and does not turn its picture upright.
+fn choose_grabber(displays: i32, rotated: bool) -> Grabber {
+    if displays == 1 && !rotated {
+        Grabber::Ddagrab
+    } else {
+        Grabber::Gdigrab
+    }
+}
+
+/// The number of active displays, and whether the primary one is rotated.
+fn displays() -> (i32, bool) {
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    // SAFETY: a null name means the primary display, and `mode` says how large it is.
+    let (count, known) = unsafe {
+        (
+            GetSystemMetrics(SM_CMONITORS),
+            EnumDisplaySettingsW(PCWSTR::null(), ENUM_CURRENT_SETTINGS, &mut mode).as_bool(),
+        )
+    };
+    // SAFETY: for a display, this member of the union is the one that is filled in.
+    let orientation = unsafe { mode.Anonymous1.Anonymous2.dmDisplayOrientation };
+    (count, !known || orientation != DMDO_DEFAULT)
+}
+
+/// The wall-clock time of the first frame, which FFmpeg reports as the input start time.
 fn parse_video_start(log: &str) -> Option<f64> {
-    let input = &log[log.find("Input #0, gdigrab")?..];
-    let value = input.split_once("start: ")?.1.split(',').next()?;
+    let at = log
+        .find("Input #0, gdigrab")
+        .or_else(|| log.find("Input #0, lavfi, from 'ddagrab"))?;
+    let value = log[at..].split_once("start: ")?.1.split(',').next()?;
     let seconds: f64 = value.trim().parse().ok()?;
     // Anything this small is not a time since 1970.
     (seconds.is_finite() && seconds > 1e9).then_some(seconds)
+}
+
+/// The width and height of the first video stream that the log describes.
+fn parse_video_size(log: &str) -> Option<(u32, u32)> {
+    let line = log.split_once("Video: ")?.1.lines().next()?;
+    line.split(", ").find_map(|field| {
+        let (width, height) = field.split_whitespace().next()?.split_once('x')?;
+        Some((width.parse().ok()?, height.parse().ok()?))
+    })
+}
+
+/// `Some` once FFmpeg has a frame: it only describes its output after encoding one.
+fn parse_ready(log: &str) -> Option<Ready> {
+    if !log.contains("\nOutput #0") {
+        return None;
+    }
+    Some(Ready {
+        start: parse_video_start(log)?,
+        size: parse_video_size(log)?,
+    })
+}
+
+/// Desktop Duplication loses the desktop to a UAC prompt, the lock screen or a change of
+/// display mode, and FFmpeg then ends, with a successful status.
+fn desktop_lost(log: &str) -> bool {
+    // Whichever of its calls ddagrab happens to be in when the desktop goes.
+    [
+        "AcquireNextFrame failed",
+        "ReleaseFrame failed",
+        "Failed getting pointer shape",
+    ]
+    .iter()
+    .any(|sign| log.contains(sign))
+}
+
+/// Turns a wall-clock time of a moment ago into seconds after `origin`. The wall clock only
+/// bridges that moment, so later corrections of it do not matter.
+fn after_origin(origin: Instant, wall: f64) -> f64 {
+    origin.elapsed().as_secs_f64() - (audio::unix_now() - wall)
+}
+
+/// The first part keeps the name a recording has always had while it is being made.
+fn part_path(path: &Path, number: usize) -> PathBuf {
+    if number == 1 {
+        path.with_extension("video.mp4")
+    } else {
+        path.with_extension(format!("video-{number}.mp4"))
+    }
+}
+
+/// An `ffconcat` file, which FFmpeg recognises by its first line. Each part lasts until the
+/// next one starts, so the picture stands still while the desktop was away. The names are
+/// relative to the list, which lies beside the parts.
+fn join_list(parts: &[Part]) -> String {
+    let mut list = String::from("ffconcat version 1.0\n");
+    for (index, part) in parts.iter().enumerate() {
+        let name = part.video.file_name().unwrap_or_default().to_string_lossy();
+        list.push_str(&format!("file '{name}'\n"));
+        let next = parts.get(index + 1).and_then(|next| next.start);
+        if let (Some(start), Some(next)) = (part.start, next) {
+            list.push_str(&format!("duration {:.6}\n", next - start));
+        }
+    }
+    list
 }
 
 /// The `Duration: HH:MM:SS.ss` that `ffmpeg -i` prints for a file.
@@ -301,6 +485,51 @@ fn kill(child: &mut Child) {
     let _ = child.wait();
 }
 
+fn spawn_capture(args: &[OsString], log: &Path) -> Result<Child, String> {
+    let stderr =
+        File::create(log).map_err(|error| format!("Could not create the FFmpeg log: {error}"))?;
+    ffmpeg()
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .map_err(|error| format!("Could not start FFmpeg recording: {error}"))
+}
+
+/// Starts ddagrab and waits for its first frame. `None` means it cannot be used now, and
+/// nothing of it is left.
+fn start_ddagrab(video: &Path, log: &Path) -> Option<(Child, Ready)> {
+    let mut child = spawn_capture(&ddagrab_args(video), log).ok()?;
+    let started = Instant::now();
+    loop {
+        if let Some(ready) = parse_ready(&read_log(log)) {
+            return Some((child, ready));
+        }
+        if !matches!(child.try_wait(), Ok(None)) || started.elapsed() >= FIRST_FRAME_LIMIT {
+            kill(&mut child);
+            let _ = std::fs::remove_file(video);
+            return None;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn start_gdigrab(video: &Path, log: &Path) -> Result<Child, String> {
+    let mut child = spawn_capture(&recording_args(video), log)?;
+    thread::sleep(START_CHECK);
+    let failure = match child.try_wait() {
+        Ok(None) => return Ok(child),
+        Ok(Some(_)) => with_log("FFmpeg stopped immediately.", log),
+        Err(error) => {
+            kill(&mut child);
+            format!("Could not check FFmpeg: {error}")
+        }
+    };
+    let _ = std::fs::remove_file(video);
+    Err(failure)
+}
+
 fn spawn_recording(
     app: &AppHandle,
     system_audio: bool,
@@ -313,8 +542,6 @@ fn spawn_recording(
     let recordings = recordings_dir(app)?;
     let path = recordings.join(format!("recording-{id}.mp4"));
     let log = cache.join("ffmpeg-recording.log");
-    let stderr =
-        File::create(&log).map_err(|error| format!("Could not create the FFmpeg log: {error}"))?;
     let kinds: Vec<SourceKind> = [
         (system_audio, SourceKind::System),
         (microphone, SourceKind::Microphone),
@@ -329,57 +556,161 @@ fn spawn_recording(
     } else {
         Some(audio::Session::start(&kinds, &cache, &id)?)
     };
+    let now = audio::unix_now();
+    let origin_unix = audio.as_ref().map_or(now, |session| session.origin_unix);
+    let since_origin = Duration::from_secs_f64((now - origin_unix).max(0.0));
+    let origin = Instant::now()
+        .checked_sub(since_origin)
+        .unwrap_or_else(Instant::now);
     // Never the final name: finishing writes `path` from this file and then removes it.
-    let video = recordings.join(format!("recording-{id}.video.mp4"));
-    let spawned_unix = audio::unix_now();
-    let mut child = ffmpeg()
-        .args(recording_args(&video))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(stderr)
-        .spawn()
-        .map_err(|error| format!("Could not start FFmpeg recording: {error}"))?;
-    thread::sleep(START_CHECK);
-    let failure = match child.try_wait() {
-        Ok(None) => {
-            return Ok(ActiveRecording {
-                child,
-                video,
-                path,
-                log,
-                cache,
-                spawned_unix,
-                audio,
-            })
+    let video = part_path(&path, 1);
+    let (display_count, rotated) = displays();
+    let duplicated = match choose_grabber(display_count, rotated) {
+        Grabber::Ddagrab => start_ddagrab(&video, &log),
+        Grabber::Gdigrab => None,
+    };
+    let mut spawned_unix = audio::unix_now();
+    let (child, grabber, start, size) = match duplicated {
+        Some((child, ready)) => {
+            let start = after_origin(origin, ready.start);
+            (child, Grabber::Ddagrab, Some(start), ready.size)
         }
-        Ok(Some(_)) => with_log("FFmpeg stopped immediately.", &log),
-        Err(error) => {
-            kill(&mut child);
-            format!("Could not check FFmpeg: {error}")
+        None => {
+            // Again, because ddagrab may have been tried first.
+            spawned_unix = audio::unix_now();
+            let child = start_gdigrab(&video, &log)?;
+            let start = parse_video_start(&read_log(&log));
+            let start = start.map(|wall| after_origin(origin, wall));
+            (child, Grabber::Gdigrab, start, (0, 0))
         }
     };
-    let _ = std::fs::remove_file(&video);
-    Err(failure)
+    Ok(ActiveRecording {
+        child: Some(child),
+        grabber,
+        parts: vec![Part { video, start }],
+        lost: None,
+        size,
+        failure: None,
+        path,
+        log,
+        cache,
+        origin,
+        origin_unix,
+        spawned_unix,
+        audio,
+    })
 }
 
-/// Ask FFmpeg to finish the video, never waiting longer than `STOP_TIMEOUT`.
+/// Looks after a running recording without ever blocking. True means that it is over.
+///
+/// A ddagrab recording whose desktop is lost goes on: the audio keeps running, and a new
+/// part is started once the desktop can be captured again.
+fn tend(recording: &mut ActiveRecording) -> bool {
+    let exited = |child: &mut Child| !matches!(child.try_wait(), Ok(None));
+    let Some(lost) = &mut recording.lost else {
+        if !recording.child.as_mut().is_some_and(exited) {
+            return false;
+        }
+        if recording.grabber == Grabber::Ddagrab && desktop_lost(&read_log(&recording.log)) {
+            let now = Instant::now();
+            recording.child = None;
+            recording.lost = Some(Lost {
+                since: now,
+                tried: now,
+            });
+            return false;
+        }
+        if read_log(&recording.log).contains("Output parameters changed") {
+            recording.failure = Some(SIZE_CHANGED.into());
+        }
+        return true;
+    };
+    let video = part_path(&recording.path, recording.parts.len() + 1);
+    let Some(child) = &mut recording.child else {
+        if lost.since.elapsed() >= LOST_LIMIT {
+            recording.failure = Some(
+                "The screen could not be captured for 5 minutes, so the recording ended early."
+                    .into(),
+            );
+            return true;
+        }
+        if lost.tried.elapsed() >= RETRY_INTERVAL {
+            lost.tried = Instant::now();
+            recording.child = spawn_capture(&ddagrab_args(&video), &recording.log).ok();
+        }
+        return false;
+    };
+    // Checked first: what an FFmpeg that has exited wrote is complete.
+    let gone = exited(child);
+    match parse_ready(&read_log(&recording.log)) {
+        Some(ready) => {
+            // A turned display keeps its size here, and ddagrab would record it sideways.
+            if ready.size != recording.size || displays().1 {
+                kill(child);
+                recording.child = None;
+                let _ = std::fs::remove_file(&video);
+                recording.failure = Some(SIZE_CHANGED.into());
+                return true;
+            }
+            let start = Some(after_origin(recording.origin, ready.start));
+            recording.parts.push(Part { video, start });
+            recording.lost = None;
+        }
+        None if gone || lost.tried.elapsed() >= FIRST_FRAME_LIMIT => {
+            kill(child);
+            recording.child = None;
+            lost.tried = Instant::now();
+            let _ = std::fs::remove_file(&video);
+        }
+        None => {}
+    }
+    false
+}
+
+/// Ask FFmpeg to finish the video, never waiting longer than `STOP_TIMEOUT`. An `Ok` with
+/// `recording.lost` set means that the picture ends where the desktop was lost.
 fn stop_video(recording: &mut ActiveRecording) -> Result<(), String> {
-    if let Ok(Some(_)) = recording.child.try_wait() {
+    if recording.failure.is_some() || recording.lost.is_some() {
+        if let Some(mut child) = recording.child.take() {
+            kill(&mut child);
+            // It was only an attempt at a further part.
+            let next = part_path(&recording.path, recording.parts.len() + 1);
+            let _ = std::fs::remove_file(next);
+        }
+        return recording.failure.take().map_or(Ok(()), Err);
+    }
+    let Some(mut child) = recording.child.take() else {
+        return Err("FFmpeg stopped unexpectedly, so the recording ended early.".into());
+    };
+    if let Ok(Some(_)) = child.try_wait() {
+        // The desktop may have been lost just before the watcher could see it.
+        if recording.grabber == Grabber::Ddagrab && desktop_lost(&read_log(&recording.log)) {
+            let now = Instant::now();
+            recording.lost = Some(Lost {
+                since: now,
+                tried: now,
+            });
+            return Ok(());
+        }
         return Err("FFmpeg stopped unexpectedly, so the recording ended early.".into());
     }
     // A failed write means FFmpeg has just exited; the status below reports that.
-    if let Some(mut stdin) = recording.child.stdin.take() {
+    if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(b"q\n");
     }
-    match wait_bounded(&mut recording.child, STOP_TIMEOUT) {
-        Ok(Some(status)) if status.success() && recording.video.is_file() => Ok(()),
+    let written = recording
+        .parts
+        .last()
+        .is_some_and(|part| part.video.is_file());
+    match wait_bounded(&mut child, STOP_TIMEOUT) {
+        Ok(Some(status)) if status.success() && written => Ok(()),
         Ok(Some(_)) => Err("FFmpeg failed, so the recording may be incomplete.".into()),
         Ok(None) => {
-            kill(&mut recording.child);
+            kill(&mut child);
             Err("FFmpeg did not stop in time and was ended.".into())
         }
         Err(error) => {
-            kill(&mut recording.child);
+            kill(&mut child);
             Err(format!("Could not finalize recording: {error}."))
         }
     }
@@ -410,14 +741,10 @@ fn read_log(log: &Path) -> String {
 
 /// The length of the video, and what FFmpeg said about the file. No length means that it
 /// holds nothing that can be played, or that it could not be examined.
-fn examine(recording: &ActiveRecording) -> (Option<f64>, String) {
-    let log = recording.cache.join("ffmpeg-mux.log");
+fn examine(cache: &Path, video: &Path) -> (Option<f64>, String) {
+    let log = cache.join("ffmpeg-mux.log");
     // Without an output, FFmpeg only describes the input, then exits with an error.
-    let probe = [
-        OsString::from("-hide_banner"),
-        "-i".into(),
-        recording.video.clone().into(),
-    ];
+    let probe = [OsString::from("-hide_banner"), "-i".into(), video.into()];
     // An old log must not be read if FFmpeg cannot run now.
     let _ = std::fs::remove_file(&log);
     run_logged(&probe, &log, DURATION_TIMEOUT);
@@ -451,43 +778,72 @@ fn keep_video(video: &Path, path: &Path) -> PathBuf {
     }
 }
 
+/// Only a file that FFmpeg has positively found to be empty may be deleted.
+fn is_empty_video(examined: &str) -> bool {
+    ["moov atom not found", "Duration: N/A"]
+        .iter()
+        .any(|sign| examined.contains(sign))
+}
+
 /// Turns the video into the finished recording, with the audio if there is any. The video
-/// is never lost: if this fails it is kept as it is, and a warning says why.
+/// is never lost: if this fails it is kept as it is, and a warning says why. `last` is the
+/// length of the last part.
 fn complete(
     recording: &ActiveRecording,
     reports: &[Report],
-    origin_unix: f64,
     stopped_unix: f64,
-    duration: Option<f64>,
+    last: Option<f64>,
     warnings: &mut Vec<String>,
 ) -> PathBuf {
     let mixed = recording.path.with_extension("mux.mp4");
-    let written = duration
+    let list = recording.path.with_extension("parts.txt");
+    let parts = &recording.parts;
+    let written = last
         .ok_or_else(|| "the length of the video could not be read.".to_string())
-        .and_then(|duration| {
+        .and_then(|last| {
+            // Parts are only added with a known start; a single one does not need it here.
+            let first = parts[0].start;
+            let duration = last
+                + parts[parts.len() - 1]
+                    .start
+                    .zip(first)
+                    .map_or(0.0, |(end, start)| end - start);
             let mut offset = 0.0;
             if !reports.is_empty() {
-                let start = parse_video_start(&read_log(&recording.log)).unwrap_or_else(|| {
-                    warnings.push(
-                        "The start time of the video was not reported, so sound may be out of sync."
-                            .into(),
-                    );
-                    // The last frame was taken about when FFmpeg was told to stop.
-                    (stopped_unix - duration).max(recording.spawned_unix + ASSUMED_VIDEO_DELAY)
+                offset = first.unwrap_or_else(|| {
+                    let start = parse_video_start(&read_log(&recording.log)).unwrap_or_else(|| {
+                        warnings.push(
+                            "The start time of the video was not reported, so sound may be out of sync."
+                                .into(),
+                        );
+                        // The last frame was taken about when FFmpeg was told to stop.
+                        (stopped_unix - duration)
+                            .max(recording.spawned_unix + ASSUMED_VIDEO_DELAY)
+                    });
+                    start - recording.origin_unix
                 });
-                offset = start - origin_unix;
             }
+            let video = if parts.len() > 1 {
+                std::fs::write(&list, join_list(parts))
+                    .map_err(|error| format!("its parts could not be listed: {error}"))?;
+                &list
+            } else {
+                &parts[0].video
+            };
             let inputs: Vec<PathBuf> = reports.iter().map(|report| report.path.clone()).collect();
-            let args = mux_args(Some(&recording.video), &inputs, offset, duration, &mixed);
+            let args = mux_args(Some(video), &inputs, offset, duration, &mixed);
             write_output(recording, &args, duration, &mixed)
         })
         .and_then(|()| {
             std::fs::rename(&mixed, &recording.path)
                 .map_err(|error| format!("the finished file could not be renamed: {error}"))
         });
+    let _ = std::fs::remove_file(&list);
     match written {
         Ok(()) => {
-            let _ = std::fs::remove_file(&recording.video);
+            for part in parts {
+                let _ = std::fs::remove_file(&part.video);
+            }
             recording.path.clone()
         }
         Err(error) => {
@@ -498,7 +854,13 @@ fn complete(
                 "This recording has no sound. "
             };
             warnings.insert(0, format!("{sound}The video was saved, but {error}"));
-            keep_video(&recording.video, &recording.path)
+            for part in &parts[1..] {
+                warnings.push(format!(
+                    "A later part of the video is in {}",
+                    part.video.display()
+                ));
+            }
+            keep_video(&parts[0].video, &recording.path)
         }
     }
 }
@@ -523,6 +885,8 @@ fn save_sound(recording: &ActiveRecording, reports: &[Report]) -> Option<PathBuf
 
 fn finalize(mut recording: ActiveRecording) -> Result<RecordingResult, String> {
     let stopped_unix = audio::unix_now();
+    // Where an attempt at a further part would have written.
+    let attempt = part_path(&recording.path, recording.parts.len() + 1);
     let stopped = stop_video(&mut recording);
     // The session is kept until the end: dropping it deletes the PCM files.
     let mut session = recording.audio.take();
@@ -530,18 +894,29 @@ fn finalize(mut recording: ActiveRecording) -> Result<RecordingResult, String> {
         .as_mut()
         .map(audio::Session::stop)
         .unwrap_or_default();
-    let origin_unix = session.as_ref().map_or(0.0, |session| session.origin_unix);
-    let (duration, examined) = examine(&recording);
+    let mut unreadable = Vec::new();
+    let (duration, examined) = loop {
+        let video = &recording.parts[recording.parts.len() - 1].video;
+        let (duration, examined) = examine(&recording.cache, video);
+        if duration.is_some() || recording.parts.len() == 1 {
+            break (duration, examined);
+        }
+        // A further part that holds nothing must not cost the ones before it.
+        if !(is_empty_video(&examined) && std::fs::remove_file(video).is_ok()) {
+            unreadable.push(format!("{} could not be read.", video.display()));
+        }
+        recording.parts.pop();
+    };
+    // Again, and only now: an ended FFmpeg can hold its file for a moment, for example if
+    // `ffmpeg` on PATH is a shim that starts the real one.
+    let _ = std::fs::remove_file(attempt);
     if let (Err(error), None) = (&stopped, duration) {
+        let video = &recording.parts[0].video;
         let mut message = format!("{error}\nThe video was not saved: ");
-        // Only a file that FFmpeg has positively found to be empty is deleted.
-        let empty = ["moov atom not found", "Duration: N/A"]
-            .iter()
-            .any(|sign| examined.contains(sign));
-        if empty && std::fs::remove_file(&recording.video).is_ok() {
+        if is_empty_video(&examined) && std::fs::remove_file(video).is_ok() {
             message.push_str("nothing playable had been written.");
         } else {
-            message.push_str(&format!("{} could not be read.", recording.video.display()));
+            message.push_str(&format!("{} could not be read.", video.display()));
         }
         if let Some(sound) = save_sound(&recording, &reports) {
             message.push_str(&format!("\nThe sound was saved to {}", sound.display()));
@@ -549,14 +924,14 @@ fn finalize(mut recording: ActiveRecording) -> Result<RecordingResult, String> {
         return Err(with_log(&message, &recording.log));
     }
     let mut warnings = audio_warnings(&reports);
-    let path = complete(
-        &recording,
-        &reports,
-        origin_unix,
-        stopped_unix,
-        duration,
-        &mut warnings,
-    );
+    warnings.append(&mut unreadable);
+    if stopped.is_ok() && recording.lost.is_some() {
+        warnings.push(
+            "The screen was not available when the recording stopped, so it ends where the picture was lost."
+                .into(),
+        );
+    }
+    let path = complete(&recording, &reports, stopped_unix, duration, &mut warnings);
     match stopped {
         Ok(()) => Ok(RecordingResult {
             path: path.to_string_lossy().to_string(),
@@ -576,14 +951,14 @@ fn finalize(mut recording: ActiveRecording) -> Result<RecordingResult, String> {
     }
 }
 
-/// Finalizes the recording writing `path` if its FFmpeg exits without being asked to.
+/// Looks after the recording writing `path`, and finalizes it if it ends by itself.
 fn watch(path: PathBuf) {
     loop {
         thread::sleep(WATCH_INTERVAL);
         let mut state = lock_state();
         match &mut *state {
             RecordingState::Active(recording) if recording.path == path => {
-                if matches!(recording.child.try_wait(), Ok(None)) {
+                if !tend(recording) {
                     continue;
                 }
             }
@@ -888,5 +1263,85 @@ mod tests {
         let capability = recording_capability();
         assert!(capability.available);
         assert!(capability.message.contains("system audio and microphone"));
+    }
+
+    #[test]
+    fn ddagrab_is_only_for_one_upright_display() {
+        assert_eq!(choose_grabber(1, false), Grabber::Ddagrab);
+        assert_eq!(choose_grabber(1, true), Grabber::Gdigrab);
+        assert_eq!(choose_grabber(2, false), Grabber::Gdigrab);
+        assert_eq!(choose_grabber(0, false), Grabber::Gdigrab);
+    }
+
+    #[test]
+    fn ddagrab_arguments_differ_from_gdigrab_only_in_the_input() {
+        let dda = ddagrab_args(Path::new("out.mp4"));
+        let gdi = recording_args(Path::new("out.mp4"));
+        assert_eq!(dda[..2], gdi[..2]);
+        assert_eq!(dda[2..5], ["-f", "lavfi", "-i"].map(OsString::from));
+        let graph = dda[5].to_string_lossy();
+        assert!(graph.starts_with("ddagrab=framerate=30:draw_mouse=1,setpts='PTS+st(0,"));
+        assert!(graph.contains("RTCTIME"));
+        assert!(graph.contains(",hwdownload,format=bgra,setparams=range=unknown:"));
+        let after_input = gdi.iter().position(|arg| arg == "-vf").unwrap();
+        assert_eq!(dda[6..], gdi[after_input..]);
+    }
+
+    const DDAGRAB_LOG: &str = "Input #0, lavfi, from 'ddagrab=framerate=30,hwdownload':\r\n  \
+        Duration: N/A, start: 1798181626.554530, bitrate: N/A\r\n  \
+        Stream #0:0: Video: wrapped_avframe, bgra(pc, gbr, progressive), 1280x1024 [SAR 1:1], 30 fps\r\n\
+        Output #0, mp4, to 'out.mp4':\r\n";
+
+    #[test]
+    fn a_ddagrab_input_reports_its_start_and_size_once_it_has_a_frame() {
+        assert_eq!(parse_video_start(DDAGRAB_LOG), Some(1_798_181_626.554_53));
+        let ready = Ready {
+            start: 1_798_181_626.554_53,
+            size: (1280, 1024),
+        };
+        assert_eq!(parse_ready(DDAGRAB_LOG), Some(ready));
+        let without_output = DDAGRAB_LOG.split("Output").next().unwrap();
+        assert_eq!(parse_ready(without_output), None);
+        // Without the wall-clock filter the start is not a time.
+        let relative = DDAGRAB_LOG.replace("1798181626.554530", "0.000000");
+        assert_eq!(parse_ready(&relative), None);
+        let other = DDAGRAB_LOG.replace("'ddagrab", "'testsrc");
+        assert_eq!(parse_video_start(&other), None);
+    }
+
+    #[test]
+    fn only_a_lost_desktop_counts_as_an_interruption() {
+        assert!(desktop_lost(
+            "[ddagrab] DDA ReleaseFrame failed!
+"
+        ));
+        assert!(desktop_lost(
+            "[ddagrab] AcquireNextFrame failed: 887a0026\n"
+        ));
+        assert!(!desktop_lost("Output parameters changed!\n"));
+        assert!(!desktop_lost(""));
+    }
+
+    #[test]
+    fn a_wall_clock_time_is_placed_after_the_origin() {
+        let origin = Instant::now() - Duration::from_secs(10);
+        let placed = after_origin(origin, audio::unix_now() - 2.0);
+        assert!((placed - 8.0).abs() < 0.5, "{placed}");
+    }
+
+    #[test]
+    fn joined_parts_each_last_until_the_next_one_starts() {
+        let path = Path::new("C:/it's here/recording-7.mp4");
+        let part = |number, start| Part {
+            video: part_path(path, number),
+            start: Some(start),
+        };
+        assert_eq!(
+            join_list(&[part(1, 0.25), part(2, 12.5), part(3, 20.0)]),
+            "ffconcat version 1.0\n\
+             file 'recording-7.video.mp4'\nduration 12.250000\n\
+             file 'recording-7.video-2.mp4'\nduration 7.500000\n\
+             file 'recording-7.video-3.mp4'\n"
+        );
     }
 }
