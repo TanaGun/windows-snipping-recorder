@@ -1,12 +1,19 @@
 use std::{
+    collections::HashSet,
     ffi::c_void,
+    fs::File,
+    io::{Cursor, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, PoisonError,
+    },
     thread,
     time::{Duration, Instant},
 };
 
-use image::{imageops, RgbaImage};
+use arboard::SetExtWindows;
+use image::{imageops, ImageFormat, RgbaImage};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use windows::{
@@ -33,25 +40,32 @@ use windows::{
                 MOUSEINPUT, VK_ESCAPE,
             },
             WindowsAndMessaging::{
-                EnumWindows, GetAncestor, GetCursorPos, GetForegroundWindow, GetShellWindow,
-                GetSystemMetrics, GetWindowLongW, GetWindowRect, GetWindowTextLengthW,
-                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
-                SetCursorPos, SetForegroundWindow, SetWindowPos, WindowFromPoint, GA_ROOT,
-                GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, PW_RENDERFULLCONTENT, SM_CXSCREEN,
-                SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
+                EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
+                GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
+                GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+                IsWindowVisible, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+                WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+                PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SW_HIDE, SW_SHOWNA, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             },
         },
     },
 };
 
 use crate::{
-    captures_dir,
+    captures_dir, menu,
+    names::{self, Kind, Time},
     scroll::{Step, Stitcher},
-    timestamp,
+    settings::{chosen_folder, usable_folder, Folder, SettingsState},
+    shell, timestamp,
 };
 
 /// Time the compositor needs to drop a hidden or reordered window from the screen.
 const COMPOSITOR_WAIT: Duration = Duration::from_millis(250);
+/// Time a notification needs to leave the screen.
+const NOTICE_WAIT: Duration = Duration::from_millis(700);
+/// Larger pictures are not copied to the clipboard.
+const MAX_COPY_PIXELS: u64 = 50_000_000;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,6 +73,40 @@ pub struct CaptureResult {
     pub path: String,
     pub width: i32,
     pub height: i32,
+    /// Why the picture is not in the chosen folder, or not on the clipboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+    /// It was copied to the clipboard.
+    pub copied: bool,
+}
+
+/// The pictures saved since the app started, wherever they went.
+#[derive(Default)]
+pub struct SavedPictures(Mutex<HashSet<PathBuf>>);
+
+impl SavedPictures {
+    /// Some drives cannot give a canonical form; the path as saved then stands for itself.
+    fn identity(path: &Path) -> PathBuf {
+        path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    }
+
+    fn add(&self, path: &Path) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(Self::identity(path));
+    }
+
+    /// Canonical form of `path`, if it was saved in this session or lies in `captures`.
+    fn checked(&self, path: &Path, captures: &Path) -> Result<PathBuf, String> {
+        let identity = Self::identity(path);
+        let saved = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if saved.contains(&identity) && identity.is_file() {
+            return Ok(identity);
+        }
+        drop(saved);
+        checked_capture_path(path, captures)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -94,8 +142,13 @@ pub(crate) fn disable_transitions(window: &WebviewWindow) {
     }
 }
 
-/// Hides the main window until dropped, so it always comes back.
-struct MainWindowGuard(WebviewWindow);
+/// Takes the main window off the screen until dropped, and then puts it back as it was. A
+/// window that is minimised or in the tray is left alone.
+struct MainWindowGuard {
+    window: WebviewWindow,
+    /// Set if it was hidden here: whether it was in front.
+    hidden: Option<bool>,
+}
 
 impl MainWindowGuard {
     fn hide(app: &AppHandle) -> Result<Self, String> {
@@ -103,10 +156,25 @@ impl MainWindowGuard {
             .get_webview_window("main")
             .ok_or_else(|| "The main window is unavailable.".to_string())?;
         disable_transitions(&window);
-        window.hide().map_err(|error| error.to_string())?;
-        let guard = Self(window);
+        let handle = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        let hwnd = HWND(handle as *mut c_void);
+        // The capture menu and SnipRecord's own notification must not be in the picture.
+        menu::hide(app);
+        if shell::dismiss_notice() {
+            thread::sleep(NOTICE_WAIT);
+        }
+        // Windows calls directly, because showing through Tauri would take the focus.
+        // SAFETY: the window of this process.
+        let hidden = unsafe {
+            (IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()).then(|| {
+                let in_front = GetForegroundWindow() == hwnd;
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                in_front
+            })
+        };
+        let guard = Self { window, hidden };
         thread::sleep(COMPOSITOR_WAIT);
-        // Wait for a composition pass without the window; on failure the sleep remains.
+        // Wait for a composition pass without the windows; on failure the sleep remains.
         unsafe {
             let _ = DwmFlush();
         }
@@ -116,8 +184,17 @@ impl MainWindowGuard {
 
 impl Drop for MainWindowGuard {
     fn drop(&mut self) {
-        let _ = self.0.show();
-        let _ = self.0.set_focus();
+        let (Some(in_front), Ok(hwnd)) = (self.hidden, self.window.hwnd()) else {
+            return;
+        };
+        // SAFETY: as above.
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd.0), SW_SHOWNA);
+        }
+        if in_front {
+            // Windows may refuse the foreground; Tauri knows how to ask.
+            let _ = self.window.set_focus();
+        }
     }
 }
 
@@ -141,6 +218,11 @@ impl Drop for CaptureLock {
     }
 }
 
+/// Whether a picture is being taken.
+pub(crate) fn active() -> bool {
+    CAPTURE_ACTIVE.load(Ordering::SeqCst)
+}
+
 /// Fields drop in declaration order: restore the window, then release the lock.
 pub(crate) struct CaptureSession {
     _main: MainWindowGuard,
@@ -151,6 +233,8 @@ pub(crate) struct CaptureSession {
 pub(crate) fn begin_capture(app: &AppHandle, delay_secs: u64) -> Result<CaptureSession, String> {
     validate_delay(delay_secs)?;
     let lock = CaptureLock::acquire()?;
+    // Before anything happens on screen, that the picture can be saved.
+    usable_folder(app, Folder::Pictures)?;
     let main = MainWindowGuard::hide(app)?;
     thread::sleep(Duration::from_secs(delay_secs));
     Ok(CaptureSession {
@@ -284,14 +368,130 @@ pub(crate) fn primary_display_image() -> Result<RgbaImage, String> {
     to_image(bgra, width, height)
 }
 
+/// Copies `image` unless it is too large. The error says why it was not copied.
+fn copy_picture(image: &RgbaImage) -> Result<(), String> {
+    let (width, height) = image.dimensions();
+    check_copy_size(width, height)?;
+    set_clipboard(
+        width,
+        height,
+        std::borrow::Cow::Borrowed(image.as_raw()),
+        true,
+    )
+}
+
+fn check_copy_size(width: u32, height: u32) -> Result<(), String> {
+    if u64::from(width) * u64::from(height) > MAX_COPY_PIXELS {
+        return Err("it has more than 50 million pixels".into());
+    }
+    Ok(())
+}
+
+/// `local` keeps the picture out of the cloud clipboard, which Windows may sync.
+fn set_clipboard(
+    width: u32,
+    height: u32,
+    bytes: std::borrow::Cow<'_, [u8]>,
+    local: bool,
+) -> Result<(), String> {
+    let image_data = arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes,
+    };
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+    let set = clipboard.set();
+    let set = if local { set.exclude_from_cloud() } else { set };
+    set.image(image_data).map_err(|error| error.to_string())
+}
+
 pub(crate) fn save_image(app: &AppHandle, image: &RgbaImage) -> Result<CaptureResult, String> {
-    let path = captures_dir(app)?.join(format!("snip-{}.png", timestamp()));
-    image.save(&path).map_err(|error| error.to_string())?;
+    let options = app.state::<SettingsState>().options();
+    let stem = options
+        .name_format
+        .stem(Kind::Picture, Time::now(), &timestamp());
+    let (path, mut notice) = write_picture(
+        image,
+        chosen_folder(app, Folder::Pictures).as_deref(),
+        || captures_dir(app),
+        &format!("{stem}.png"),
+    )?;
+    let mut copied = false;
+    if options.auto_copy {
+        match copy_picture(image) {
+            Ok(()) => copied = true,
+            Err(error) => {
+                let failure = format!("The picture was saved but not copied: {error}.");
+                notice = Some(match notice {
+                    Some(other) => format!("{other}\n{failure}"),
+                    None => failure,
+                });
+            }
+        }
+    }
+    app.state::<SavedPictures>().add(&path);
+    // A failure only affects the preview.
+    if let Err(error) = app.asset_protocol_scope().allow_file(&path) {
+        eprintln!("The preview may be unavailable: {error}");
+    }
     Ok(CaptureResult {
         path: path.to_string_lossy().to_string(),
         width: image.width() as i32,
         height: image.height() as i32,
+        notice,
+        copied,
     })
+}
+
+/// Saves into the chosen folder, or else into the default one with a notice that says so.
+fn write_picture(
+    image: &RgbaImage,
+    chosen: Option<&Path>,
+    default: impl FnOnce() -> Result<PathBuf, String>,
+    name: &str,
+) -> Result<(PathBuf, Option<String>), String> {
+    // Encoded first and written here, because `image.save` ignores an error of the last
+    // write, as from a full disk or a removed drive.
+    let mut png = Cursor::new(Vec::new());
+    image
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    let write = |folder: &Path| {
+        // A new file each time: a picture already there is never replaced.
+        let mut attempt = 1;
+        let (path, mut file) = loop {
+            let path = folder.join(names::numbered(name, attempt));
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(file) => break (path, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        match file.write_all(png.get_ref()).and_then(|()| file.sync_all()) {
+            Ok(()) => Ok(path),
+            Err(error) => {
+                // Never leave half a picture behind.
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                Err(error.to_string())
+            }
+        }
+    };
+    let Some(chosen) = chosen else {
+        return Ok((write(&default()?)?, None));
+    };
+    let failure = match write(chosen) {
+        Ok(path) => return Ok((path, None)),
+        Err(error) => format!(
+            "The picture could not be saved in {}: {error}",
+            chosen.display()
+        ),
+    };
+    let path = default()
+        .and_then(|folder| write(&folder))
+        .map_err(|error| format!("{failure}\nNor in the default folder: {error}"))?;
+    let notice = format!("{failure}\nIt was saved in the default folder instead.");
+    Ok((path, Some(notice)))
 }
 
 fn window_rect(hwnd: HWND) -> Result<RECT, String> {
@@ -929,8 +1129,8 @@ pub(crate) fn scrolling_image(area: Area) -> Result<(RgbaImage, Vec<String>), St
     Ok((image, notices))
 }
 
-#[tauri::command(async)]
-pub fn list_capture_windows() -> Result<Vec<CaptureWindow>, String> {
+/// Top of the z-order first.
+fn all_windows() -> Result<Vec<CaptureWindow>, String> {
     let mut windows: Vec<CaptureWindow> = Vec::new();
     unsafe {
         EnumWindows(
@@ -939,6 +1139,12 @@ pub fn list_capture_windows() -> Result<Vec<CaptureWindow>, String> {
         )
         .map_err(|error| error.to_string())?;
     }
+    Ok(windows)
+}
+
+#[tauri::command(async)]
+pub fn list_capture_windows() -> Result<Vec<CaptureWindow>, String> {
+    let mut windows = all_windows()?;
     windows.sort_by_key(|window| window.title.to_lowercase());
     Ok(windows)
 }
@@ -947,6 +1153,43 @@ pub fn list_capture_windows() -> Result<Vec<CaptureWindow>, String> {
 pub fn capture_screen(app: AppHandle, delay_secs: u64) -> Result<CaptureResult, String> {
     let _session = begin_capture(&app, delay_secs)?;
     save_image(&app, &primary_display_image()?)
+}
+
+/// The window a shortcut means: the one that was in front, or the one behind SnipRecord
+/// if that was SnipRecord itself.
+fn front_window(front: HWND) -> Result<HWND, String> {
+    let none = || "There is no window in front to capture. Click one and try again.".to_string();
+    if front.is_invalid() {
+        return Err(none());
+    }
+    if process_of(front) == std::process::id() {
+        // Listed from the top of the z-order down.
+        return all_windows()?
+            .iter()
+            .map(|window| HWND(window.handle as *mut c_void))
+            .find(|&hwnd| {
+                let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+                style & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) == 0
+            })
+            .ok_or_else(none);
+    }
+    let mut class = [0u16; 64];
+    let length = unsafe { GetClassNameW(front, &mut class) }.max(0) as usize;
+    match String::from_utf16_lossy(&class[..length]).as_str() {
+        // The desktop and the taskbar.
+        "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => Err(none()),
+        _ => Ok(front),
+    }
+}
+
+#[tauri::command(async)]
+pub fn capture_front_window(
+    app: AppHandle,
+    handle: isize,
+    delay_secs: u64,
+) -> Result<CaptureResult, String> {
+    let target = front_window(HWND(handle as *mut c_void))?;
+    capture_window(app, target.0 as isize, delay_secs)
 }
 
 #[tauri::command(async)]
@@ -975,20 +1218,15 @@ fn checked_capture_path(path: &Path, captures: &Path) -> Result<PathBuf, String>
 
 #[tauri::command(async)]
 pub fn copy_capture_to_clipboard(app: AppHandle, path: String) -> Result<(), String> {
-    let path = checked_capture_path(Path::new(&path), &captures_dir(&app)?)?;
+    let path = app
+        .state::<SavedPictures>()
+        .checked(Path::new(&path), &captures_dir(&app)?)?;
     let decoded = image::open(&path)
         .map_err(|error| error.to_string())?
         .to_rgba8();
     let (width, height) = decoded.dimensions();
-    let image_data = arboard::ImageData {
-        width: width as usize,
-        height: height as usize,
-        bytes: std::borrow::Cow::Owned(decoded.into_raw()),
-    };
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-    clipboard
-        .set_image(image_data)
-        .map_err(|error| error.to_string())
+    let bytes = std::borrow::Cow::Owned(decoded.into_raw());
+    set_clipboard(width, height, bytes, false)
 }
 
 #[cfg(test)]
@@ -1054,6 +1292,82 @@ mod tests {
         )
         .is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_written_goes_to_the_default_folder() {
+        let root = scratch("fallback");
+        let default = root.join("default");
+        let chosen = root.join("เลือก ไว้");
+        std::fs::create_dir_all(&default).unwrap();
+        std::fs::create_dir_all(&chosen).unwrap();
+        let image = RgbaImage::new(2, 2);
+        let write = |folder: Option<&Path>, name: &str| {
+            write_picture(&image, folder, || Ok(default.clone()), name)
+        };
+        assert_eq!(
+            write(Some(&chosen), "a.png").unwrap(),
+            (chosen.join("a.png"), None)
+        );
+        let (path, notice) = write(Some(&root.join("gone")), "b.png").unwrap();
+        assert_eq!(path, default.join("b.png"));
+        assert!(path.is_file());
+        assert!(notice.unwrap().contains("default folder"));
+        let failed = write_picture(&image, Some(&root.join("gone")), || Err("no".into()), "c");
+        assert!(failed.unwrap_err().contains("Nor in the default folder"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_pictures_of_this_session_are_accepted_outside_captures() {
+        let root = scratch("session");
+        let captures = root.join("captures");
+        let other = root.join("other");
+        std::fs::create_dir_all(&captures).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("taken.png"), b"x").unwrap();
+        std::fs::write(other.join("older.png"), b"x").unwrap();
+        let saved = SavedPictures::default();
+        saved.add(&other.join("taken.png"));
+        assert!(saved.checked(&other.join("taken.png"), &captures).is_ok());
+        assert!(saved.checked(&other.join("older.png"), &captures).is_err());
+        std::fs::remove_file(other.join("taken.png")).unwrap();
+        assert!(saved.checked(&other.join("taken.png"), &captures).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_second_picture_with_the_same_name_does_not_replace_the_first() {
+        let root = scratch("same-second");
+        let image = RgbaImage::new(2, 2);
+        let write = || {
+            write_picture(&image, None, || Ok(root.clone()), "a 21.04.33.png")
+                .unwrap()
+                .0
+        };
+        std::fs::write(root.join("a 21.04.33.png"), b"older").unwrap();
+        assert_eq!(write(), root.join("a 21.04.33 (2).png"));
+        assert_eq!(write(), root.join("a 21.04.33 (3).png"));
+        assert_eq!(
+            std::fs::read(root.join("a 21.04.33.png")).unwrap(),
+            b"older"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_very_large_pictures_are_not_copied() {
+        assert!(check_copy_size(10_000, 5_000).is_ok());
+        assert!(check_copy_size(10_000, 5_001).is_err());
+        assert!(check_copy_size(u32::MAX, u32::MAX).is_err());
     }
 
     #[test]

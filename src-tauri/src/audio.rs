@@ -6,7 +6,7 @@
 
 use std::{
     fs::{File, OpenOptions},
-    io::{self, BufWriter, Write},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
@@ -579,35 +579,62 @@ pub struct Session {
 impl Session {
     /// Opens every requested device; if one fails, nothing stays open.
     pub fn start(kinds: &[SourceKind], folder: &Path, id: &str) -> Result<Self, String> {
+        let mut session = Self::empty();
+        for &kind in kinds {
+            session.add(kind, folder, id)?;
+        }
+        Ok(session)
+    }
+
+    /// Opens every device that can be opened; the second value says why the others not.
+    pub fn start_available(kinds: &[SourceKind], folder: &Path, id: &str) -> (Self, Vec<String>) {
+        let mut session = Self::empty();
+        let errors = kinds
+            .iter()
+            .filter_map(|&kind| session.add(kind, folder, id).err())
+            .collect();
+        (session, errors)
+    }
+
+    fn empty() -> Self {
         let origin_hns = now_hns();
-        let mut session = Self {
+        Self {
             origin_unix: unix_now(),
             origin_hns,
             stop_hns: Arc::new(AtomicI64::new(0)),
             sources: Vec::new(),
             files: Vec::new(),
-        };
-        for &kind in kinds {
-            let path = folder.join(format!("{PCM_PREFIX}{id}-{}.pcm", kind.file_name()));
-            let (ready_tx, ready) = mpsc::channel();
-            let (done_tx, done) = mpsc::channel();
-            let stop = Arc::clone(&session.stop_hns);
-            let target = path.clone();
-            session.files.push(path.clone());
-            thread::Builder::new()
-                .name(format!("audio-{}", kind.file_name()))
-                .spawn(move || source_thread(kind, target, origin_hns, stop, ready_tx, done_tx))
-                .map_err(|error| AudioError::Other(error.to_string()).message(kind))?;
-            match ready.recv_timeout(OPEN_TIMEOUT) {
-                Ok(Ok(())) => session.sources.push(Source { kind, path, done }),
-                Ok(Err(error)) => return Err(error.message(kind)),
-                Err(_) => {
-                    let error = AudioError::Other("the device did not respond.".into());
-                    return Err(error.message(kind));
-                }
+        }
+    }
+
+    fn add(&mut self, kind: SourceKind, folder: &Path, id: &str) -> Result<(), String> {
+        let path = pcm_path(folder, id, kind);
+        let (ready_tx, ready) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let stop = Arc::clone(&self.stop_hns);
+        let target = path.clone();
+        let origin_hns = self.origin_hns;
+        self.files.push(path.clone());
+        thread::Builder::new()
+            .name(format!("audio-{}", kind.file_name()))
+            .spawn(move || source_thread(kind, target, origin_hns, stop, ready_tx, done_tx))
+            .map_err(|error| AudioError::Other(error.to_string()).message(kind))?;
+        match ready.recv_timeout(OPEN_TIMEOUT) {
+            Ok(Ok(())) => {
+                self.sources.push(Source { kind, path, done });
+                Ok(())
+            }
+            Ok(Err(error)) => Err(error.message(kind)),
+            Err(_) => {
+                let error = AudioError::Other("the device did not respond.".into());
+                Err(error.message(kind))
             }
         }
-        Ok(session)
+    }
+
+    /// Whether this source is being recorded.
+    pub fn has(&self, kind: SourceKind) -> bool {
+        self.sources.iter().any(|source| source.kind == kind)
     }
 
     /// Stops all sources at the same instant and waits, for a bounded time, for their files.
@@ -645,6 +672,37 @@ impl Drop for Session {
             let _ = std::fs::remove_file(file);
         }
     }
+}
+
+pub fn pcm_path(folder: &Path, id: &str, kind: SourceKind) -> PathBuf {
+    folder.join(format!("{PCM_PREFIX}{id}-{}.pcm", kind.file_name()))
+}
+
+/// A stretch of one PCM file, or silence, for `join`.
+pub struct Piece<'a> {
+    pub file: Option<&'a Path>,
+    /// Frames of the file to leave out; negative puts that much silence in front.
+    pub skip: i64,
+    /// The length of the stretch in the output.
+    pub frames: u64,
+}
+
+/// Writes the pieces one after another. A file that is too short is padded with silence.
+pub fn join(pieces: &[Piece], output: &Path) -> io::Result<()> {
+    let mut target = BufWriter::new(File::create(output)?);
+    let bytes = |frames: u64| frames * BYTES_PER_FRAME as u64;
+    for piece in pieces {
+        let mut left = bytes(piece.frames);
+        let lead = bytes(piece.skip.min(0).unsigned_abs()).min(left);
+        left -= io::copy(&mut io::repeat(0).take(lead), &mut target)?;
+        if let Some(file) = piece.file {
+            let mut source = File::open(file)?;
+            source.seek(SeekFrom::Start(bytes(piece.skip.max(0) as u64)))?;
+            left -= io::copy(&mut source.take(left), &mut target)?;
+        }
+        io::copy(&mut io::repeat(0).take(left), &mut target)?;
+    }
+    target.flush()
 }
 
 /// Deletes PCM files left by a crash. Files of a running recording cannot be deleted.
@@ -782,6 +840,36 @@ mod tests {
         assert_eq!(shorter.len(), 18);
         assert!(shorter.chunks(2).all(|frame| frame[1] == frame[0] + 1.0));
         assert_eq!(stretch(&samples, 1).len(), 22);
+    }
+
+    #[test]
+    fn joined_sound_takes_each_stretch_and_pads_what_is_missing() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("test-join-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("in.pcm");
+        let frames: Vec<u8> = (1..=4u8).flat_map(|n| [n; BYTES_PER_FRAME]).collect();
+        std::fs::write(&file, frames).unwrap();
+        let output = folder.join("out.pcm");
+        let piece = |file, skip, frames| Piece { file, skip, frames };
+        join(
+            &[
+                piece(Some(file.as_path()), 1, 2),
+                piece(None, 0, 1),
+                piece(Some(file.as_path()), -1, 3),
+                piece(Some(file.as_path()), 3, 2),
+            ],
+            &output,
+        )
+        .unwrap();
+        let joined: Vec<u8> = std::fs::read(&output)
+            .unwrap()
+            .chunks(BYTES_PER_FRAME)
+            .map(|frame| frame[0])
+            .collect();
+        assert_eq!(joined, [2, 3, 0, 0, 1, 2, 4, 0]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
