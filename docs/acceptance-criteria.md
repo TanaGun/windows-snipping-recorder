@@ -20,6 +20,9 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-10 | Sticky headers and footers appear once. | 🚧 (unit tests, one local test page and public pages; sticky side columns can repeat) |
 | C-11 | When pictures cannot be joined reliably, scrolling stops, saves the certain part and says so. | 🚧 (unit tests, one slow-loading page and public pages with changing content or pop-ups) |
 | C-12 | Esc, mouse movement or another window in front stops scrolling and saves what was captured. | 🚧 (Esc and mouse movement tested; a permission request seen once on a public page; another program in front by source review) |
+| C-13 | A shortcut (Print Screen by default) opens a menu of capture modes, usable by mouse and keyboard; neither the menu nor the app window is in a picture. | 🚧 (tested with Ctrl+Print Screen on one PC, one display at 100%; plain Print Screen not pressed) |
+| C-14 | Every picture is copied to the clipboard unless turned off; if that fails, the picture is still saved and the user is told. | 🚧 (copy and off tested; the over-50-million-pixel rule by unit test only; a failing clipboard not tested) |
+| C-15 | File names follow a chosen date and time format and never overwrite a file. | ✅ |
 
 ## B. Recording
 
@@ -35,14 +38,17 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | V-08 | If FFmpeg exits during a recording, the app releases the audio devices, saves what it can and shows the error without a click. | ✅ (tested by ending FFmpeg; a full disk is untested) |
 | V-09 | With one upright display, a recording gets close to 30 different frames per second. | ✅ (27 to 30 on one test PC, 30 on one laptop) |
 | V-10 | A recording survives a temporary loss of the desktop, with sound in sync. | 🚧 (a display mode reset, simulated losses and one screen lock with sign-in; UAC prompt and Ctrl+Alt+Del untested; frames are also recorded while the PC is locked, their content was not examined) |
+| V-11 | While the PC is locked, neither picture nor sound is recorded and the audio devices are closed; recording goes on after sign-in, in sync. | 🚧 (simulated lock notification only; `ddagrab` and `gdigrab`, system audio and no audio, a pause of over 5 minutes; no real lock, no microphone) |
 
 ## C. Desktop features
 
 | ID | Criterion | Status |
 |---|---|---|
 | D-01 | Capture history. | ⬜ |
-| D-02 | Settings. | ✅ (save folders and keyboard shortcuts; kept across restarts and a damaged file tested; a folder picked by hand in the Windows dialog not tested) |
-| D-03 | Global hotkeys and a tray icon. | 🚧 (hotkeys work while the app is open, tested with synthetic key presses on one PC; Print Screen may be taken by Snipping Tool; no tray icon) |
+| D-02 | Settings. | ✅ (save folders, shortcuts, file names and switches; kept across restarts and a damaged file tested; a folder picked by hand in the Windows dialog not tested) |
+| D-03 | Global hotkeys and a tray icon. | 🚧 (tested with synthetic key presses and messages on one PC; the icon's look and its menu used by hand not checked; plain Print Screen not tested) |
+| D-04 | Optional start with Windows, in the tray, with the microphone off. | 🚧 (Run entry and `--tray` start tested; no sign-out and sign-in) |
+| D-05 | Only one instance runs; quitting or signing out finishes a running recording first. | 🚧 (second start and Quit tested; sign-out and shutdown simulated with their window messages) |
 
 ## D. Privacy & data handling
 

@@ -5,18 +5,21 @@ import {
   AppWindow, Check, ChevronDown, CircleDot, Copy, Image, Mic, Monitor, MoveVertical, OctagonX, Scissors, ShieldCheck,
   Settings as Gear, StopCircle, Timer, TriangleAlert, Video, X
 } from 'lucide-react'
+import { CaptureMenu } from './components/CaptureMenu'
 import { RegionOverlay } from './components/RegionOverlay'
-import { SettingsPage, type Settings, type ShortcutAction } from './components/SettingsPage'
+import { printScreenSetting, SettingsPage, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
 import './styles/app.css'
 
 type CaptureSource = 'Region' | 'Window' | 'Full screen' | 'Scrolling'
-type NativeCapture = { path: string; width: number; height: number; notice?: string }
+type NativeCapture = { path: string; width: number; height: number; notice?: string; copied: boolean }
 type ScrollCapture = NativeCapture & { notices: string[] }
 type CaptureWindow = { handle: number; title: string; width: number; height: number }
 type NativeRecording = { path: string; warnings: string[] }
 type RecordingPhase = 'idle' | 'starting' | 'recording' | 'saving'
-type ShortcutPressed = { action: ShortcutAction; handle: number }
+type RecordingStatus = { running: boolean; paused: boolean; seconds: number }
+/** Asked by a shortcut, the capture menu or the tray. */
+type ShortcutPressed = { action: ShortcutAction | 'settings'; handle: number }
 
 // Only system audio is remembered: the microphone is always off when the app starts.
 const systemAudioKey = 'sniprecord.systemAudio'
@@ -25,6 +28,10 @@ const recordingTitles: Record<RecordingPhase, string> = {
 }
 
 const isTauri = () => '__TAURI_INTERNALS__' in window
+
+/** A Windows notification, unless the window is in front and shows it itself. */
+const announce = (message: string, failure = false, hiddenOnly = false) =>
+  void invoke('announce', { message, failure, brief: !failure, hiddenOnly })
 
 const sources: { label: CaptureSource; icon: typeof Scissors; hint: string }[] = [
   { label: 'Region', icon: Scissors, hint: 'Drag anywhere on display 1' },
@@ -51,6 +58,8 @@ function App() {
   const [warnings, setWarnings] = useState<string[]>([])
   const recording = phase === 'recording'
   const [seconds, setSeconds] = useState(0)
+  const [paused, setPaused] = useState(false)
+  const [printScreenNotice, setPrintScreenNotice] = useState(false)
   const [toast, setToast] = useState('')
   const [error, setError] = useState('')
   const [capturing, setCapturing] = useState(false)
@@ -65,13 +74,6 @@ function App() {
 
   useEffect(() => { localStorage.setItem(systemAudioKey, String(systemAudio)) }, [systemAudio])
   useEffect(() => {
-    if (!recording) return
-    // Measured from the clock: timers slow down while the window is hidden for a capture.
-    const startedAt = Date.now()
-    const id = window.setInterval(() => setSeconds(Math.floor((Date.now() - startedAt) / 1000)), 500)
-    return () => window.clearInterval(id)
-  }, [recording])
-  useEffect(() => {
     if (!toast) return
     const id = window.setTimeout(() => setToast(''), 2800)
     return () => window.clearTimeout(id)
@@ -79,7 +81,7 @@ function App() {
 
   // Commands no longer block the UI, so a double click must not send a second request.
   const recordingPending = useRef(false)
-  const toggleRecording = async (byShortcut = false) => {
+  const toggleRecording = async () => {
     if (!isTauri()) { setError('Recording requires the Windows desktop build'); return }
     if (recordingPending.current) return
     recordingPending.current = true
@@ -90,12 +92,19 @@ function App() {
         setPhase('idle')
         setWarnings(result.warnings)
         setToast(`Saved MP4 locally: ${result.path}`)
+        announce(['Recording saved.', ...result.warnings].join(' '), result.warnings.length > 0)
       } else {
         setPhase('starting')
         setWarnings([])
         setError((previous) => previous.startsWith('Recording') ? '' : previous)
-        await invoke<NativeRecording>('start_screen_recording', { systemAudio, microphone })
+        const started = await invoke<NativeRecording>('start_screen_recording', { systemAudio, microphone })
+        setWarnings(started.warnings)
+        // Without a window on the screen there would be no sign but the tray icon. The notification
+        // is in the first seconds of the video.
+        if (started.warnings.length) announce(started.warnings.join(' '), true)
+        else announce(`Recording started. Microphone ${microphone ? 'ON' : 'off'}.`, false, true)
         setSeconds(0)
+        setPaused(false)
         setPhase('recording')
         const sources = systemAudio && microphone ? 'screen, system audio and microphone'
           : systemAudio ? 'screen and system audio'
@@ -105,8 +114,7 @@ function App() {
     } catch (error) {
       setPhase('idle')
       setError(`Recording failed: ${String(error)}`)
-      // The message must be seen, also if the shortcut was pressed while minimised.
-      if (byShortcut) void invoke('reveal_window')
+      announce(`Recording failed: ${String(error)}`, true)
     } finally {
       recordingPending.current = false
     }
@@ -114,8 +122,8 @@ function App() {
 
   // The taskbar shows it while the window is minimised.
   useEffect(() => {
-    if (isTauri()) void invoke('show_recording_state', { recording })
-  }, [recording])
+    if (isTauri()) void invoke('show_recording_state', { recording, paused })
+  }, [recording, paused])
 
   // The recording can end without a click, when FFmpeg dies. Stopping then returns the reason.
   const stopRef = useRef(toggleRecording)
@@ -123,16 +131,20 @@ function App() {
   useEffect(() => {
     if (!recording) return
     let current = true
+    // The time is counted by the app, which knows about pauses.
     const id = window.setInterval(async () => {
-      const running = await invoke<boolean>('recording_running')
-      if (current && !running) void stopRef.current()
+      const status = await invoke<RecordingStatus>('recording_status')
+      if (!current) return
+      if (!status.running) { void stopRef.current(); return }
+      setSeconds(status.seconds)
+      setPaused(status.paused)
     }, 500)
-    return () => { current = false; window.clearInterval(id) }
+    return () => { current = false; window.clearInterval(id); setPaused(false) }
   }, [recording])
 
   // State updates arrive after a re-render, too late to stop a double submit.
   const capturePending = useRef(false)
-  const runCapture = async (failure: string, action: () => Promise<void>, byShortcut = false) => {
+  const runCapture = async (failure: string, action: () => Promise<void>) => {
     if (capturePending.current) return
     capturePending.current = true
     setCapturing(true)
@@ -140,7 +152,7 @@ function App() {
       await action()
     } catch (error) {
       setError(`${failure}: ${String(error)}`)
-      if (byShortcut) void invoke('reveal_window')
+      announce(`${failure}: ${String(error)}`, true)
     } finally {
       capturePending.current = false
       setCapturing(false)
@@ -148,11 +160,14 @@ function App() {
   }
   const showCapture = (result: NativeCapture, notices: string[] = []) => {
     setCapture(result)
-    setCaptureNotices(result.notice ? [result.notice, ...notices] : notices)
+    const all = result.notice ? [result.notice, ...notices] : notices
+    setCaptureNotices(all)
     setShowSettings(false)
-    setToast(`Saved ${result.width} × ${result.height} PNG locally`)
+    const saved = `Saved ${result.width} × ${result.height} PNG locally${result.copied ? ' and copied it' : ''}`
+    setToast(saved)
+    announce([`${saved}.`, ...all].join(' '), all.length > 0)
   }
-  const takeCapture = (source: CaptureSource, byShortcut = false) => {
+  const takeCapture = (source: CaptureSource) => {
     if (!isTauri()) { setError(`${source} capture requires the Windows desktop build`); return }
     if (source === 'Window') {
       return runCapture('Could not list windows', async () => {
@@ -174,7 +189,7 @@ function App() {
       } else {
         showCapture(await invoke<NativeCapture>('capture_screen', { delaySecs }))
       }
-    }, byShortcut)
+    })
   }
   const captureSelectedWindow = (target: CaptureWindow) => {
     setShowWindowPicker(false)
@@ -192,21 +207,31 @@ function App() {
     }
   }
 
-  // A shortcut does what the button does. The guards are the same references the buttons use.
+  // Read again each time, because Windows may have changed what starts with it.
+  const openSettings = (open: boolean) => {
+    setShowDelays(false)
+    setShowSettings(open)
+    if (open && isTauri()) void invoke<Settings>('get_settings').then(setSettings)
+  }
+
+  // A shortcut, the capture menu and the tray do what the buttons do. The guards are the same
+  // references the buttons use.
   const onShortcut = ({ action, handle }: ShortcutPressed) => {
+    if (action === 'settings') { setShowWindowPicker(false); openSettings(true); return }
     if (capturePending.current || recordingPending.current) return
     // The folder dialog blocks the buttons; only stopping or starting a recording stays possible.
     if (folderDialogOpen.current && action !== 'recording') return
     setShowWindowPicker(false)
     setShowDelays(false)
-    if (action === 'recording') return toggleRecording(true)
+    if (action === 'recording') return toggleRecording()
+    if (action === 'menu') return
     const chosen = sources.find(({ label }) => sourceActions[label] === action)!.label
     setSource(chosen)
-    if (action !== 'window') return takeCapture(chosen, true)
+    if (action !== 'window') return takeCapture(chosen)
     // The window in front, without the picker.
     return runCapture('Window capture failed', async () => {
       showCapture(await invoke<NativeCapture>('capture_front_window', { handle, delaySecs }))
-    }, true)
+    })
   }
   const shortcutRef = useRef(onShortcut)
   shortcutRef.current = onShortcut
@@ -219,6 +244,14 @@ function App() {
     invoke<Settings>('resume_shortcuts').then(setSettings)
       .catch((error) => setError(`Settings are unavailable: ${String(error)}`))
   }, [])
+  // Said once; the settings page keeps saying it.
+  useEffect(() => {
+    if (!settings?.snippingTool || settings.options.printScreenHintShown) return
+    setPrintScreenNotice(true)
+    void invoke<boolean>('window_minimised').then((hidden) => {
+      if (!hidden) void invoke<Settings>('set_option', { option: 'printScreenHintShown', value: true }).then(setSettings).catch(() => {})
+    })
+  }, [settings?.snippingTool])
   const refused = settings?.shortcuts.filter((shortcut) => shortcut.refused) ?? []
   const settingsNotice = [
     settings?.notice,
@@ -226,7 +259,7 @@ function App() {
   ].filter(Boolean).join('\n')
   // Only an error of the settings page is cleared by a later success there.
   const settingsError = (message: string) => setError((previous) =>
-    message || (/^(Shortcut not|Folder not|Could not open the folder)/.test(previous) ? '' : previous))
+    message || (/^(Shortcut not|Folder not|Setting not|Could not open the folder)/.test(previous) ? '' : previous))
   const tooltip = (action: ShortcutAction) => {
     const shortcut = settings?.shortcuts.find((item) => item.action === action)
     if (!shortcut?.label || shortcut.refused) return undefined
@@ -239,6 +272,7 @@ function App() {
     {warnings.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{warnings.join('\n')}</span><button aria-label="Dismiss warning" onClick={() => setWarnings([])}><X size={15}/></button></div>}
     {captureNotices.length > 0 && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{captureNotices.join('\n')}</span><button aria-label="Dismiss capture notice" onClick={() => setCaptureNotices([])}><X size={15}/></button></div>}
     {settingsNotice && settingsNotice !== dismissedNotice && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>{settingsNotice}</span><button aria-label="Dismiss settings notice" onClick={() => setDismissedNotice(settingsNotice)}><X size={15}/></button></div>}
+    {printScreenNotice && settings?.snippingTool && <div className="toast warning" role="alert"><TriangleAlert size={17}/><span>Print Screen is set for SnipRecord, but Snipping Tool may open instead. To prevent that, {printScreenSetting}.</span><button aria-label="Dismiss Print Screen notice" onClick={() => { setPrintScreenNotice(false); void invoke<Settings>('set_option', { option: 'printScreenHintShown', value: true }).then(setSettings).catch(() => {}) }}><X size={15}/></button></div>}
     {toast && <div className="toast" role="status"><Check size={17}/><span title={toast}>{toast}</span></div>}
   </div>
 
@@ -247,7 +281,7 @@ function App() {
       <div className="brand"><span className="brand-mark"><Scissors size={21}/></span><span>Snip<span>Record</span></span></div>
       <div className="header-end">
         <div className="privacy-card"><ShieldCheck size={18}/><div><b>Local only</b><small>Nothing leaves this PC</small></div></div>
-        <button className="gear-button" aria-label="Settings" title="Settings" aria-pressed={showSettings} disabled={!settings} onClick={() => { setShowDelays(false); setShowSettings(!showSettings) }}><Gear size={18}/></button>
+        <button className="gear-button" aria-label="Settings" title="Settings" aria-pressed={showSettings} disabled={!settings} onClick={() => openSettings(!showSettings)}><Gear size={18}/></button>
       </div>
     </header>
 
@@ -269,7 +303,7 @@ function App() {
     <section className="record-card">
       <div>
         <div className="record-head">
-          <h2>{recordingTitles[phase]}</h2>
+          <h2>{paused ? 'Paused: PC locked' : recordingTitles[phase]}</h2>
           <span className={recording ? 'recording-badge live' : 'recording-badge'}><CircleDot size={13}/>{recording || phase === 'saving' ? formatDuration(seconds) : phase === 'starting' ? 'Wait' : 'Ready'}</span>
           {microphone && (recording || phase === 'starting') && <span className="recording-badge live"><Mic size={13}/>Mic on</span>}
         </div>
@@ -307,6 +341,6 @@ function App() {
   </main>
 }
 
-const isRegionView = window.__SNIP_VIEW__ === 'region'
-if (isRegionView) document.body.classList.add('region-view')
-createRoot(document.getElementById('root')!).render(isRegionView ? <RegionOverlay /> : <App />)
+const view = window.__SNIP_VIEW__
+if (view) document.body.classList.add(`${view}-view`)
+createRoot(document.getElementById('root')!).render(view === 'region' ? <RegionOverlay /> : view === 'menu' ? <CaptureMenu /> : <App />)

@@ -1,7 +1,7 @@
 //! The settings file, the save folders and the commands of the settings page.
 //!
-//! A new setting is a field of `Settings` and of `Stored`, a command that changes it through
-//! `SettingsState::change`, and its place in `View`.
+//! A new setting is a field of `Options`, or of `Settings` and `Stored`, a command that
+//! changes it through `SettingsState::change`, and its place in `View`.
 
 use std::{
     collections::BTreeMap,
@@ -35,8 +35,10 @@ use windows::{
 };
 
 use crate::{
-    captures_dir, default_recordings_dir,
+    captures_dir, default_recordings_dir, menu,
+    names::{Kind, NameFormat, Time},
     shortcuts::{Hotkeys, Shortcut},
+    startup::{self, Autostart},
     timestamp,
 };
 
@@ -51,9 +53,13 @@ pub enum Action {
     FullScreen,
     Scrolling,
     Recording,
+    /// Opens the capture menu.
+    Menu,
 }
 
 impl Action {
+    /// The actions that capture or record.
+    #[cfg(test)]
     const ALL: [Self; 5] = [
         Self::Region,
         Self::Window,
@@ -62,14 +68,25 @@ impl Action {
         Self::Recording,
     ];
 
+    /// Every action that can have a shortcut, in the order of the settings page.
+    const EVERY: [Self; 6] = [
+        Self::Menu,
+        Self::Region,
+        Self::Window,
+        Self::FullScreen,
+        Self::Scrolling,
+        Self::Recording,
+    ];
+
     /// The name in the settings file.
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Region => "region",
             Self::Window => "window",
             Self::FullScreen => "fullScreen",
             Self::Scrolling => "scrolling",
             Self::Recording => "recording",
+            Self::Menu => "menu",
         }
     }
 
@@ -80,12 +97,16 @@ impl Action {
             Self::FullScreen => "Full screen",
             Self::Scrolling => "Scrolling",
             Self::Recording => "Start / stop recording",
+            Self::Menu => "Choose a mode",
         }
     }
 
     fn default_shortcut(self) -> Shortcut {
-        let digit = self as usize + 1;
-        Shortcut::parse(&format!("Ctrl+Alt+Digit{digit}")).expect("the defaults are valid")
+        let text = match self {
+            Self::Menu => "PrintScreen".to_string(),
+            _ => format!("Ctrl+Alt+Digit{}", self as usize + 1),
+        };
+        Shortcut::parse(&text).expect("the defaults are valid")
     }
 
     /// The id of the registration.
@@ -94,7 +115,7 @@ impl Action {
     }
 
     fn from_id(id: i32) -> Option<Self> {
-        Self::ALL.into_iter().find(|action| action.id() == id)
+        Self::EVERY.into_iter().find(|action| action.id() == id)
     }
 }
 
@@ -128,6 +149,37 @@ pub struct Settings {
     recording_folder: Option<PathBuf>,
     /// Every action; `None` is off.
     shortcuts: BTreeMap<Action, Option<Shortcut>>,
+    options: Options,
+}
+
+/// The settings that are a single value.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    /// Copy every picture to the clipboard.
+    pub auto_copy: bool,
+    /// Record neither picture nor sound while the PC is locked.
+    pub pause_on_lock: bool,
+    /// Closing the window leaves SnipRecord in the tray.
+    pub keep_in_tray: bool,
+    pub name_format: NameFormat,
+    /// Told once that closing the window does not quit.
+    pub tray_hint_shown: bool,
+    /// The note about Print Screen and Snipping Tool was dismissed.
+    pub print_screen_hint_shown: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            auto_copy: true,
+            pause_on_lock: true,
+            keep_in_tray: true,
+            name_format: NameFormat::default(),
+            tray_hint_shown: false,
+            print_screen_hint_shown: false,
+        }
+    }
 }
 
 /// The file. Anything may be missing, and what is unknown is ignored.
@@ -137,6 +189,8 @@ struct Stored {
     picture_folder: Option<PathBuf>,
     recording_folder: Option<PathBuf>,
     shortcuts: BTreeMap<String, Option<String>>,
+    #[serde(flatten)]
+    options: Options,
 }
 
 impl Default for Settings {
@@ -144,9 +198,10 @@ impl Default for Settings {
         Self {
             picture_folder: None,
             recording_folder: None,
-            shortcuts: Action::ALL
+            shortcuts: Action::EVERY
                 .map(|action| (action, Some(action.default_shortcut())))
                 .into(),
+            options: Options::default(),
         }
     }
 }
@@ -171,7 +226,7 @@ impl Settings {
             }
         }
         let mut shortcuts = BTreeMap::new();
-        for action in Action::ALL {
+        for action in Action::EVERY {
             let Some(value) = stored.shortcuts.get(action.name()) else {
                 continue;
             };
@@ -182,7 +237,7 @@ impl Settings {
             shortcuts.insert(action, shortcut);
         }
         // A default that the user has given to something else stays off.
-        for action in Action::ALL {
+        for action in Action::EVERY {
             if !shortcuts.contains_key(&action) {
                 let default = Some(action.default_shortcut());
                 let taken = shortcuts.values().any(|other| *other == default);
@@ -193,6 +248,7 @@ impl Settings {
             picture_folder: stored.picture_folder,
             recording_folder: stored.recording_folder,
             shortcuts,
+            options: stored.options,
         })
     }
 
@@ -208,6 +264,7 @@ impl Settings {
                     (action.name().to_string(), value)
                 })
                 .collect(),
+            options: self.options,
         };
         serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())
     }
@@ -217,6 +274,13 @@ impl Settings {
             Folder::Pictures => self.picture_folder.as_ref(),
             Folder::Recordings => self.recording_folder.as_ref(),
         }
+    }
+
+    fn uses_print_screen(&self) -> bool {
+        self.shortcuts
+            .values()
+            .flatten()
+            .any(|shortcut| shortcut.to_string() == "PrintScreen")
     }
 
     fn used_by(&self, shortcut: &Shortcut, except: Action) -> Option<Action> {
@@ -326,9 +390,10 @@ fn check_folder(folder: &Path) -> Result<(), String> {
         .map_err(|error| format!("SnipRecord cannot remove files in {name}: {error}"))
 }
 
+/// An action asked of the page: by a shortcut, the capture menu or the tray.
 #[derive(Clone, Serialize)]
 pub struct ShortcutPressed {
-    action: Action,
+    action: &'static str,
     /// The window that was in front.
     handle: isize,
 }
@@ -355,6 +420,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn send(listener: &Listener, action: &'static str, handle: isize) {
+    if let Some(channel) = lock(listener).as_ref() {
+        let _ = channel.send(ShortcutPressed { action, handle });
+    }
+}
+
 impl SettingsState {
     /// Reads the settings and registers the shortcuts.
     pub fn new(app: &AppHandle) -> Self {
@@ -371,10 +442,15 @@ impl SettingsState {
         };
         let listener = Listener::default();
         let pressed = listener.clone();
-        let hotkeys = Hotkeys::start(move |id, handle| {
-            if let (Some(action), Some(channel)) = (Action::from_id(id), lock(&pressed).as_ref()) {
-                let _ = channel.send(ShortcutPressed { action, handle });
+        let handle_app = app.clone();
+        let hotkeys = Hotkeys::start(move |id, handle| match Action::from_id(id) {
+            // Posted, because this thread must not wait for the main one.
+            Some(Action::Menu) => {
+                let app = handle_app.clone();
+                let _ = handle_app.run_on_main_thread(move || menu::toggle(&app, handle));
             }
+            Some(action) => send(&pressed, action.name(), handle),
+            None => {}
         });
         let state = Self {
             inner: Mutex::new(Inner {
@@ -389,6 +465,31 @@ impl SettingsState {
         };
         state.register(&mut lock(&state.inner));
         state
+    }
+
+    /// Asks the page to do `action`.
+    pub fn request(&self, action: &'static str, handle: isize) {
+        send(&self.listener, action, handle);
+    }
+
+    pub fn options(&self) -> Options {
+        lock(&self.inner).settings.options
+    }
+
+    /// True the first time only.
+    pub fn take_tray_hint(&self) -> bool {
+        let mut inner = lock(&self.inner);
+        let first = !inner.settings.options.tray_hint_shown;
+        // Kept in memory even if it cannot be saved, so that it is said once a run.
+        if first && Self::change(&mut inner, |all| all.options.tray_hint_shown = true).is_err() {
+            inner.settings.options.tray_hint_shown = true;
+        }
+        first
+    }
+
+    /// Registers again, for example after the window was closed while keys were awaited.
+    pub fn resume(&self) {
+        self.register(&mut lock(&self.inner));
     }
 
     fn register(&self, inner: &mut Inner) {
@@ -472,11 +573,33 @@ pub struct ShortcutView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormatView {
+    value: NameFormat,
+    example: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutostartView {
+    on: bool,
+    /// Why Windows will not start SnipRecord although there is an entry, or why the state
+    /// is unknown.
+    note: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     pictures: FolderView,
     recordings: FolderView,
     shortcuts: Vec<ShortcutView>,
     notice: Option<String>,
+    options: Options,
+    name_formats: Vec<FormatView>,
+    autostart: AutostartView,
+    /// A shortcut is Print Screen alone, and Windows may give that key to Snipping Tool.
+    snipping_tool: bool,
 }
 
 fn view(app: &AppHandle, inner: &Inner) -> View {
@@ -494,7 +617,7 @@ fn view(app: &AppHandle, inner: &Inner) -> View {
     View {
         pictures: folder(Folder::Pictures),
         recordings: folder(Folder::Recordings),
-        shortcuts: Action::ALL
+        shortcuts: Action::EVERY
             .into_iter()
             .map(|action| {
                 let shortcut = inner.settings.shortcuts.get(&action).cloned().flatten();
@@ -509,6 +632,32 @@ fn view(app: &AppHandle, inner: &Inner) -> View {
             })
             .collect(),
         notice: inner.notice.clone(),
+        options: inner.settings.options,
+        name_formats: NameFormat::ALL
+            .into_iter()
+            .map(|value| FormatView {
+                value,
+                example: format!(
+                    "{}.png",
+                    value.stem(Kind::Picture, Time::now(), &timestamp())
+                ),
+            })
+            .collect(),
+        autostart: match startup::autostart() {
+            Ok(state) => AutostartView {
+                on: state == Autostart::On,
+                note: match state {
+                    Autostart::Blocked(why) => Some(why),
+                    _ => None,
+                },
+            },
+            Err(error) => AutostartView {
+                on: false,
+                note: Some(format!("The state could not be read: {error}")),
+            },
+        },
+        snipping_tool: inner.settings.uses_print_screen()
+            && startup::print_screen_opens_snipping_tool(),
     }
 }
 
@@ -535,6 +684,59 @@ pub fn set_folder(
         Folder::Recordings => settings.recording_folder = path,
     })?;
     Ok(view(&app, &inner))
+}
+
+/// A setting that is on or off.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Switch {
+    AutoCopy,
+    PauseOnLock,
+    KeepInTray,
+    /// Set when the note about Print Screen is dismissed.
+    PrintScreenHintShown,
+}
+
+#[tauri::command]
+pub fn set_option(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    option: Switch,
+    value: bool,
+) -> Result<View, String> {
+    let mut inner = lock(&state.inner);
+    SettingsState::change(&mut inner, |settings| {
+        let options = &mut settings.options;
+        *match option {
+            Switch::AutoCopy => &mut options.auto_copy,
+            Switch::PauseOnLock => &mut options.pause_on_lock,
+            Switch::KeepInTray => &mut options.keep_in_tray,
+            Switch::PrintScreenHintShown => &mut options.print_screen_hint_shown,
+        } = value;
+    })?;
+    Ok(view(&app, &inner))
+}
+
+#[tauri::command]
+pub fn set_name_format(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    format: NameFormat,
+) -> Result<View, String> {
+    let mut inner = lock(&state.inner);
+    SettingsState::change(&mut inner, |settings| settings.options.name_format = format)?;
+    Ok(view(&app, &inner))
+}
+
+/// Kept by Windows, not in the settings file.
+#[tauri::command]
+pub fn set_autostart(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    on: bool,
+) -> Result<View, String> {
+    startup::set_autostart(on)?;
+    Ok(view(&app, &lock(&state.inner)))
 }
 
 fn current_folder(app: &AppHandle, folder: Folder) -> Result<PathBuf, String> {
@@ -654,8 +856,15 @@ fn change_shortcut(
             .register(vec![(action.id(), shortcut.clone())])
             .is_empty()
         {
+            let hint = if shortcut.to_string() == "PrintScreen" {
+                " In Windows Settings, Accessibility, Keyboard, turn off \u{201c}Use the Print \
+                 screen key to open screen capture\u{201d}; other programs, such as OneDrive, \
+                 can also hold the key."
+            } else {
+                ""
+            };
             return Err(format!(
-                "Windows refused {}: another program or Windows itself is using it.",
+                "Windows refused {}: another program or Windows itself is using it.{hint}",
                 shortcut.label()
             ));
         }
@@ -748,6 +957,30 @@ mod tests {
         assert_eq!(
             text(&settings, Action::Recording),
             Some("Ctrl+Alt+Digit1".into())
+        );
+    }
+
+    #[test]
+    fn the_menu_has_print_screen_and_the_switches_their_defaults() {
+        let settings = Settings::default();
+        assert_eq!(text(&settings, Action::Menu), Some("PrintScreen".into()));
+        assert!(settings.uses_print_screen());
+        let options = settings.options;
+        assert!(options.auto_copy && options.pause_on_lock && options.keep_in_tray);
+        assert_eq!(options.name_format, NameFormat::Named);
+        // A file of an earlier version that gave Print Screen to something else.
+        let older = Settings::parse(br#"{"shortcuts":{"fullScreen":"PrintScreen"}}"#).unwrap();
+        assert_eq!(text(&older, Action::Menu), None);
+        let changed = Settings::parse(
+            br#"{"autoCopy":false,"nameFormat":"compact","shortcuts":{"menu":null}}"#,
+        )
+        .unwrap();
+        assert!(!changed.options.auto_copy && changed.options.pause_on_lock);
+        assert_eq!(changed.options.name_format, NameFormat::Compact);
+        assert_eq!(text(&changed, Action::Menu), None);
+        assert_eq!(
+            Settings::parse(&changed.to_json().unwrap()).unwrap(),
+            changed
         );
     }
 

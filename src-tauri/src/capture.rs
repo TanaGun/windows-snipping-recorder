@@ -12,6 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use arboard::SetExtWindows;
 use image::{imageops, ImageFormat, RgbaImage};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
@@ -42,24 +43,29 @@ use windows::{
                 EnumWindows, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
                 GetShellWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
                 GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-                IsWindowVisible, SetCursorPos, SetForegroundWindow, SetWindowPos, WindowFromPoint,
-                GA_ROOT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST, PW_RENDERFULLCONTENT,
-                SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOOLWINDOW,
-                WS_EX_TOPMOST,
+                IsWindowVisible, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
+                WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
+                PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
+                SWP_NOSIZE, SW_HIDE, SW_SHOWNA, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             },
         },
     },
 };
 
 use crate::{
-    captures_dir,
+    captures_dir, menu,
+    names::{self, Kind, Time},
     scroll::{Step, Stitcher},
-    settings::{chosen_folder, usable_folder, Folder},
-    timestamp,
+    settings::{chosen_folder, usable_folder, Folder, SettingsState},
+    shell, timestamp,
 };
 
 /// Time the compositor needs to drop a hidden or reordered window from the screen.
 const COMPOSITOR_WAIT: Duration = Duration::from_millis(250);
+/// Time a notification needs to leave the screen.
+const NOTICE_WAIT: Duration = Duration::from_millis(700);
+/// Larger pictures are not copied to the clipboard.
+const MAX_COPY_PIXELS: u64 = 50_000_000;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,9 +73,11 @@ pub struct CaptureResult {
     pub path: String,
     pub width: i32,
     pub height: i32,
-    /// Why the picture is not in the chosen folder.
+    /// Why the picture is not in the chosen folder, or not on the clipboard.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// It was copied to the clipboard.
+    pub copied: bool,
 }
 
 /// The pictures saved since the app started, wherever they went.
@@ -134,8 +142,13 @@ pub(crate) fn disable_transitions(window: &WebviewWindow) {
     }
 }
 
-/// Hides the main window until dropped, so it always comes back.
-struct MainWindowGuard(WebviewWindow);
+/// Takes the main window off the screen until dropped, and then puts it back as it was. A
+/// window that is minimised or in the tray is left alone.
+struct MainWindowGuard {
+    window: WebviewWindow,
+    /// Set if it was hidden here: whether it was in front.
+    hidden: Option<bool>,
+}
 
 impl MainWindowGuard {
     fn hide(app: &AppHandle) -> Result<Self, String> {
@@ -143,10 +156,25 @@ impl MainWindowGuard {
             .get_webview_window("main")
             .ok_or_else(|| "The main window is unavailable.".to_string())?;
         disable_transitions(&window);
-        window.hide().map_err(|error| error.to_string())?;
-        let guard = Self(window);
+        let handle = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        let hwnd = HWND(handle as *mut c_void);
+        // The capture menu and SnipRecord's own notification must not be in the picture.
+        menu::hide(app);
+        if shell::dismiss_notice() {
+            thread::sleep(NOTICE_WAIT);
+        }
+        // Windows calls directly, because showing through Tauri would take the focus.
+        // SAFETY: the window of this process.
+        let hidden = unsafe {
+            (IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool()).then(|| {
+                let in_front = GetForegroundWindow() == hwnd;
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                in_front
+            })
+        };
+        let guard = Self { window, hidden };
         thread::sleep(COMPOSITOR_WAIT);
-        // Wait for a composition pass without the window; on failure the sleep remains.
+        // Wait for a composition pass without the windows; on failure the sleep remains.
         unsafe {
             let _ = DwmFlush();
         }
@@ -156,12 +184,17 @@ impl MainWindowGuard {
 
 impl Drop for MainWindowGuard {
     fn drop(&mut self) {
-        // A shortcut can start a capture while the window is minimised.
-        if matches!(self.0.is_minimized(), Ok(true)) {
-            let _ = self.0.unminimize();
+        let (Some(in_front), Ok(hwnd)) = (self.hidden, self.window.hwnd()) else {
+            return;
+        };
+        // SAFETY: as above.
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd.0), SW_SHOWNA);
         }
-        let _ = self.0.show();
-        let _ = self.0.set_focus();
+        if in_front {
+            // Windows may refuse the foreground; Tauri knows how to ask.
+            let _ = self.window.set_focus();
+        }
     }
 }
 
@@ -183,6 +216,11 @@ impl Drop for CaptureLock {
     fn drop(&mut self) {
         CAPTURE_ACTIVE.store(false, Ordering::SeqCst);
     }
+}
+
+/// Whether a picture is being taken.
+pub(crate) fn active() -> bool {
+    CAPTURE_ACTIVE.load(Ordering::SeqCst)
 }
 
 /// Fields drop in declaration order: restore the window, then release the lock.
@@ -330,13 +368,67 @@ pub(crate) fn primary_display_image() -> Result<RgbaImage, String> {
     to_image(bgra, width, height)
 }
 
+/// Copies `image` unless it is too large. The error says why it was not copied.
+fn copy_picture(image: &RgbaImage) -> Result<(), String> {
+    let (width, height) = image.dimensions();
+    check_copy_size(width, height)?;
+    set_clipboard(
+        width,
+        height,
+        std::borrow::Cow::Borrowed(image.as_raw()),
+        true,
+    )
+}
+
+fn check_copy_size(width: u32, height: u32) -> Result<(), String> {
+    if u64::from(width) * u64::from(height) > MAX_COPY_PIXELS {
+        return Err("it has more than 50 million pixels".into());
+    }
+    Ok(())
+}
+
+/// `local` keeps the picture out of the cloud clipboard, which Windows may sync.
+fn set_clipboard(
+    width: u32,
+    height: u32,
+    bytes: std::borrow::Cow<'_, [u8]>,
+    local: bool,
+) -> Result<(), String> {
+    let image_data = arboard::ImageData {
+        width: width as usize,
+        height: height as usize,
+        bytes,
+    };
+    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
+    let set = clipboard.set();
+    let set = if local { set.exclude_from_cloud() } else { set };
+    set.image(image_data).map_err(|error| error.to_string())
+}
+
 pub(crate) fn save_image(app: &AppHandle, image: &RgbaImage) -> Result<CaptureResult, String> {
-    let (path, notice) = write_picture(
+    let options = app.state::<SettingsState>().options();
+    let stem = options
+        .name_format
+        .stem(Kind::Picture, Time::now(), &timestamp());
+    let (path, mut notice) = write_picture(
         image,
         chosen_folder(app, Folder::Pictures).as_deref(),
         || captures_dir(app),
-        &format!("snip-{}.png", timestamp()),
+        &format!("{stem}.png"),
     )?;
+    let mut copied = false;
+    if options.auto_copy {
+        match copy_picture(image) {
+            Ok(()) => copied = true,
+            Err(error) => {
+                let failure = format!("The picture was saved but not copied: {error}.");
+                notice = Some(match notice {
+                    Some(other) => format!("{other}\n{failure}"),
+                    None => failure,
+                });
+            }
+        }
+    }
     app.state::<SavedPictures>().add(&path);
     // A failure only affects the preview.
     if let Err(error) = app.asset_protocol_scope().allow_file(&path) {
@@ -347,6 +439,7 @@ pub(crate) fn save_image(app: &AppHandle, image: &RgbaImage) -> Result<CaptureRe
         width: image.width() as i32,
         height: image.height() as i32,
         notice,
+        copied,
     })
 }
 
@@ -364,15 +457,21 @@ fn write_picture(
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
     let write = |folder: &Path| {
-        let path = folder.join(name);
-        let written = File::create(&path).and_then(|mut file| {
-            file.write_all(png.get_ref())?;
-            file.sync_all()
-        });
-        match written {
+        // A new file each time: a picture already there is never replaced.
+        let mut attempt = 1;
+        let (path, mut file) = loop {
+            let path = folder.join(names::numbered(name, attempt));
+            match File::options().write(true).create_new(true).open(&path) {
+                Ok(file) => break (path, file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(error) => return Err(error.to_string()),
+            }
+        };
+        match file.write_all(png.get_ref()).and_then(|()| file.sync_all()) {
             Ok(()) => Ok(path),
             Err(error) => {
                 // Never leave half a picture behind.
+                drop(file);
                 let _ = std::fs::remove_file(&path);
                 Err(error.to_string())
             }
@@ -1126,15 +1225,8 @@ pub fn copy_capture_to_clipboard(app: AppHandle, path: String) -> Result<(), Str
         .map_err(|error| error.to_string())?
         .to_rgba8();
     let (width, height) = decoded.dimensions();
-    let image_data = arboard::ImageData {
-        width: width as usize,
-        height: height as usize,
-        bytes: std::borrow::Cow::Owned(decoded.into_raw()),
-    };
-    let mut clipboard = arboard::Clipboard::new().map_err(|error| error.to_string())?;
-    clipboard
-        .set_image(image_data)
-        .map_err(|error| error.to_string())
+    let bytes = std::borrow::Cow::Owned(decoded.into_raw());
+    set_clipboard(width, height, bytes, false)
 }
 
 #[cfg(test)]
@@ -1250,6 +1342,32 @@ mod tests {
         std::fs::remove_file(other.join("taken.png")).unwrap();
         assert!(saved.checked(&other.join("taken.png"), &captures).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_second_picture_with_the_same_name_does_not_replace_the_first() {
+        let root = scratch("same-second");
+        let image = RgbaImage::new(2, 2);
+        let write = || {
+            write_picture(&image, None, || Ok(root.clone()), "a 21.04.33.png")
+                .unwrap()
+                .0
+        };
+        std::fs::write(root.join("a 21.04.33.png"), b"older").unwrap();
+        assert_eq!(write(), root.join("a 21.04.33 (2).png"));
+        assert_eq!(write(), root.join("a 21.04.33 (3).png"));
+        assert_eq!(
+            std::fs::read(root.join("a 21.04.33.png")).unwrap(),
+            b"older"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_very_large_pictures_are_not_copied() {
+        assert!(check_copy_size(10_000, 5_000).is_ok());
+        assert!(check_copy_size(10_000, 5_001).is_err());
+        assert!(check_copy_size(u32::MAX, u32::MAX).is_err());
     }
 
     #[test]

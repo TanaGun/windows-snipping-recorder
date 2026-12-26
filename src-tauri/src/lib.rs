@@ -1,17 +1,24 @@
 pub mod audio;
 mod capture;
+mod menu;
+mod names;
 mod recording;
 mod region;
 mod scroll;
 mod settings;
+mod shell;
 mod shortcuts;
+mod startup;
 
 use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindow};
+use tauri::{AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
+use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+const MAIN: &str = "main";
 
 fn sniprecord_dir(app: &AppHandle, kind: &str) -> Result<PathBuf, String> {
     let base = app
@@ -39,27 +46,92 @@ fn recordings_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 /// Sets the title, which the taskbar shows, also while minimised.
 #[tauri::command]
-fn show_recording_state(window: WebviewWindow, recording: bool) -> Result<(), String> {
-    let title = if recording {
-        "● Recording - SnipRecord"
-    } else {
-        "SnipRecord"
+fn show_recording_state(
+    window: WebviewWindow,
+    recording: bool,
+    paused: bool,
+) -> Result<(), String> {
+    let title = match (recording, paused) {
+        (true, true) => "Paused - SnipRecord",
+        (true, false) => "● Recording - SnipRecord",
+        _ => "SnipRecord",
     };
     window.set_title(title).map_err(|error| error.to_string())
 }
 
-/// The web view is not told when its window is minimised.
+/// Minimised or in the tray. The web view is not told either.
 #[tauri::command]
 fn window_minimised(window: WebviewWindow) -> bool {
-    matches!(window.is_minimized(), Ok(true))
+    matches!(window.is_minimized(), Ok(true)) || matches!(window.is_visible(), Ok(false))
 }
 
-/// Brings a minimised window back, so that an error after a shortcut is seen.
+/// Says it with a Windows notification, unless the window is in front, where it shows.
+/// `brief` takes it away again after a moment; `hidden_only` says nothing while the window
+/// is anywhere on the screen.
 #[tauri::command]
-fn reveal_window(window: WebviewWindow) {
-    if matches!(window.is_minimized(), Ok(true)) {
+fn announce(window: WebviewWindow, message: String, failure: bool, brief: bool, hidden_only: bool) {
+    let in_front = window.hwnd().is_ok_and(|hwnd| {
+        // SAFETY: only returns a handle.
+        hwnd.0 == unsafe { GetForegroundWindow() }.0
+    });
+    if window_minimised(window.clone()) || (!hidden_only && !in_front) {
+        shell::notify(&message, failure, brief);
+    }
+}
+
+fn open_main(app: &AppHandle) {
+    // During a capture the window must stay away; it comes back by itself.
+    if capture::active() {
+        return;
+    }
+    if let Some(window) = app.get_webview_window(MAIN) {
         let _ = window.unminimize();
+        let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+/// What the tray icon, a second start and Windows ask for.
+fn handle_request(app: &AppHandle, request: shell::Request) {
+    let open = || {
+        let app = app.clone();
+        let _ = app.clone().run_on_main_thread(move || open_main(&app));
+    };
+    let settings = app.state::<settings::SettingsState>();
+    match request {
+        shell::Request::Open => open(),
+        shell::Request::Settings => {
+            open();
+            settings.request("settings", 0);
+        }
+        // A window of SnipRecord in front stands for the window behind it.
+        shell::Request::Act(action) => settings.request(action.name(), shell::handle()),
+        shell::Request::Quit => app.exit(0),
+        // On this thread, so that Windows waits.
+        shell::Request::EndSession => recording::finalize_on_exit(),
+    }
+}
+
+/// Closing the main window leaves SnipRecord in the tray, or quits.
+fn close_main(app: &AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    let _ = window.hide();
+    let settings = app.state::<settings::SettingsState>();
+    // Without the icon there would be no way back.
+    if !settings.options().keep_in_tray || !shell::has_icon() {
+        app.exit(0);
+        return;
+    }
+    // The page may have been waiting for new keys.
+    settings.resume();
+    if settings.take_tray_hint() {
+        shell::notify(
+            "SnipRecord is still running in the tray. Use its icon to open or quit it.",
+            false,
+            false,
+        );
     }
 }
 
@@ -81,10 +153,22 @@ fn timestamp() -> String {
 }
 
 pub fn run() {
+    let in_tray = std::env::args().any(|argument| argument == startup::TRAY_ARGUMENT);
+    if !shell::claim_instance(!in_tray) {
+        return;
+    }
     tauri::Builder::default()
         .manage(region::RegionState::default())
         .manage(capture::SavedPictures::default())
-        .setup(|app| {
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == MAIN {
+                    api.prevent_close();
+                    close_main(window.app_handle());
+                }
+            }
+        })
+        .setup(move |app| {
             app.manage(settings::SettingsState::new(app.handle()));
             // The configured scope only covers Pictures; this also covers the app data
             // fallback. A failure only affects previews, so it does not stop startup.
@@ -94,6 +178,15 @@ pub fn run() {
                     .map_err(|error| error.to_string())
             }) {
                 eprintln!("Capture previews may be unavailable: {error}");
+            }
+            if let Err(error) = menu::create(app.handle()) {
+                eprintln!("The capture menu is unavailable: {error}");
+            }
+            let handle = app.handle().clone();
+            shell::start(move |request| handle_request(&handle, request));
+            // Created hidden, for a start in the tray.
+            if !in_tray || !shell::has_icon() {
+                open_main(app.handle());
             }
             Ok(())
         })
@@ -112,6 +205,7 @@ pub fn run() {
             recording::start_screen_recording,
             recording::stop_screen_recording,
             recording::recording_running,
+            recording::recording_status,
             recording::recording_capability,
             settings::get_settings,
             settings::set_folder,
@@ -121,9 +215,14 @@ pub fn run() {
             settings::suspend_shortcuts,
             settings::resume_shortcuts,
             settings::listen_shortcuts,
+            settings::set_option,
+            settings::set_name_format,
+            settings::set_autostart,
+            menu::menu_listen,
+            menu::menu_choose,
             show_recording_state,
             window_minimised,
-            reveal_window
+            announce
         ])
         .build(tauri::generate_context!())
         .expect("error while building SnipRecord")
@@ -134,6 +233,7 @@ pub fn run() {
                     state.release();
                 }
                 recording::finalize_on_exit();
+                shell::remove_icon();
             }
         });
 }

@@ -36,11 +36,14 @@ Users who want to capture or record part of their work locally should have an op
 - Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).
-- A settings page: save folders for pictures and recordings, and system-wide keyboard shortcuts for the four captures and for starting and stopping a recording. Shortcuts work only while the app is open. Print Screen may be taken by Snipping Tool.
+- A settings page: save folders, file name format, and system-wide keyboard shortcuts for the capture menu, the four captures and recording. Shortcuts work only while the app runs.
+- A capture menu on Print Screen (changeable). While SnipRecord has the key, Print Screen no longer copies the screen by itself, and Snipping Tool may still take it. Plain Print Screen was not tested.
+- Automatic copy of pictures, a tray icon, one instance, optional start with Windows.
+- A pause while the PC is locked, tested with a simulated notification only.
 
 **Implemented, tested only briefly on one laptop:** microphone recording, alone or mixed with system audio (off every time the app starts).
 
-**Not implemented:** annotation, history, tray icon, region or window recording, choosing a monitor.
+**Not implemented:** annotation, history, region or window recording, choosing a monitor.
 
 ## 6. Architecture
 
@@ -48,7 +51,7 @@ A Tauri 2 shell hosts a React + TypeScript interface. Rust code does the native 
 
 - **Screenshots:** Windows GDI, and `PrintWindow` for windows. Windows Graphics Capture is not used.
 - **Scrolling capture:** GDI pictures of the chosen area between mouse-wheel input (`SendInput`), joined by comparing pixel rows (`scroll.rs`). No hooks, extensions or injection into other programs.
-- **Recording:** an external FFmpeg process with H.264 output. The input is `ddagrab` (Desktop Duplication) with exactly one display that is not rotated, otherwise, or if it does not start, `gdigrab`. A UAC prompt, the lock screen or a display mode change interrupts `ddagrab`: the audio keeps running, FFmpeg is restarted when the desktop is back, and the parts are joined at Stop without re-encoding. After 5 minutes, or if the screen size changes, the recording ends and is saved.
+- **Recording:** an external FFmpeg process with H.264 output. The input is `ddagrab` (Desktop Duplication) with exactly one display that is not rotated, otherwise, or if it does not start, `gdigrab`. A lock pauses the recording (if the setting is on): FFmpeg and the audio devices are closed and each stretch is joined at Stop. A UAC prompt, the lock screen or a display mode change interrupts `ddagrab`: the audio keeps running, FFmpeg is restarted when the desktop is back, and the parts are joined at Stop without re-encoding. After 5 minutes, or if the screen size changes, the recording ends and is saved.
 - **Audio:** WASAPI (loopback for system audio) in shared mode, one thread per source, written as raw PCM to the app cache. Packet timestamps keep it on the clock. After Stop, FFmpeg aligns it with the measured time of the first video frame and adds it as AAC without re-encoding the video.
 
 DRM or otherwise protected content is not specially detected and can come out black. The app does not attempt to bypass any protection.
@@ -66,7 +69,7 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 | Order | Scope |
 |---|---|
 | 1 | Audio: test the microphone, long recordings and device changes |
-| 2 | Tray icon and history |
+| 2 | History |
 | 3 | Annotation |
 | 4 | v1.0 |
 
@@ -74,7 +77,7 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 - Audio/video sync was measured on one PC with recordings of up to 290 seconds and on one laptop with recordings of up to 72 seconds. Hours-long recordings and audio device changes during a recording have not been tested.
 - On one test PC (1280x1024) the app recorded 22 to 24 different frames per second with `gdigrab` and 27 to 30 with `ddagrab`; on one laptop (1920x1200) 21 to 23 and 30. UAC prompts have not been tested with `ddagrab`.
-- A recording goes on while the PC is locked, and the lock screen may be in the video. Whether to pause instead is open.
+- The pause on lock has not been tried with a real lock. How long after locking Windows reports it is not measured; one second before the report is cut off.
 - Behaviour with protected content has not been surveyed.
 - Recording performance on mid-range hardware has not been measured.
 - Installers are unsigned, so SmartScreen may warn.

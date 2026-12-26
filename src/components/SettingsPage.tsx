@@ -2,7 +2,7 @@ import { useEffect, useState, type MutableRefObject } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, FolderOpen, TriangleAlert } from 'lucide-react'
 
-export type ShortcutAction = 'region' | 'window' | 'fullScreen' | 'scrolling' | 'recording'
+export type ShortcutAction = 'menu' | 'region' | 'window' | 'fullScreen' | 'scrolling' | 'recording'
 type Folder = 'pictures' | 'recordings'
 type FolderSetting = { path: string; isDefault: boolean }
 export type ShortcutSetting = {
@@ -19,6 +19,32 @@ export type Settings = {
   recordings: FolderSetting
   shortcuts: ShortcutSetting[]
   notice: string | null
+  options: {
+    autoCopy: boolean
+    pauseOnLock: boolean
+    keepInTray: boolean
+    nameFormat: string
+    printScreenHintShown: boolean
+  }
+  nameFormats: { value: string; example: string }[]
+  autostart: { on: boolean; note: string | null }
+  /** A shortcut is Print Screen alone, and Windows may give that key to Snipping Tool. */
+  snippingTool: boolean
+}
+
+export const printScreenSetting = 'turn off “Use the Print screen key to open screen capture” in Windows Settings, Accessibility, Keyboard'
+
+const switches: { option: 'autoCopy' | 'pauseOnLock' | 'keepInTray'; title: string; help: string }[] = [
+  { option: 'autoCopy', title: 'Copy pictures automatically', help: 'Every picture goes to the clipboard, except those over 50 million pixels.' },
+  { option: 'pauseOnLock', title: 'Pause recording while the PC is locked', help: 'Records neither picture nor sound until you sign in again. Applies from the next recording.' },
+  { option: 'keepInTray', title: 'Keep running in the tray when the window is closed', help: 'Off: closing the window quits SnipRecord.' },
+]
+
+function Switch({ title, help, on, onToggle }: { title: string; help: string; on: boolean; onToggle: () => void }) {
+  return <div className="setting">
+    <button type="button" role="switch" aria-checked={on} className="toggle" onClick={onToggle}><span className="toggle-track" aria-hidden="true"/><b>{title}</b></button>
+    <p className="key-note">{help}</p>
+  </div>
 }
 
 const folders: { folder: Folder; title: string }[] = [
@@ -123,6 +149,24 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
       <h1>Settings</h1>
     </div>
     <div className="settings-body">
+      <div className="settings-column">
+      <section className="settings-card">
+        <h2>Capture and recording</h2>
+        {switches.slice(0, 2).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
+        <div className="setting">
+          <b>File names</b>
+          <select aria-label="File name format" value={settings.options.nameFormat} onChange={(event) => void change('Setting not changed', 'set_name_format', { format: event.target.value })}>
+            {settings.nameFormats.map(({ value, example }) => <option key={value} value={value}>{example}</option>)}
+          </select>
+          <p className="key-note">An example of a picture's name. Recordings end in .mp4. Existing files are not renamed.</p>
+        </div>
+      </section>
+      <section className="settings-card">
+        <h2>Tray and startup</h2>
+        {switches.slice(2).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
+        <Switch title="Start with Windows" help="Starts in the tray when you sign in. The microphone is off." on={settings.autostart.on} onToggle={() => void change('Setting not changed', 'set_autostart', { on: !settings.autostart.on })}/>
+        {settings.autostart.note && <p className="refused"><TriangleAlert size={12}/> {settings.autostart.note} Switch it on to register this copy.</p>}
+      </section>
       <section className="settings-card">
         <h2>Save folders</h2>
         <p>New files go directly into the folder. Files already saved are not moved. A change during a recording applies to the next one.</p>
@@ -136,6 +180,7 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
           </div>
         </div>)}
       </section>
+      </div>
       <section className="settings-card">
         <h2>Keyboard shortcuts</h2>
         <p>Shortcuts work only while SnipRecord is open, also when it is minimised. To change one, press Change and then the new keys. Esc cancels.</p>
@@ -147,8 +192,9 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
             <button className="plain-button" disabled={shortcut.value === null} onClick={() => { setEditing(null); void setShortcut(shortcut.action, null) }}>Clear</button>
             <button className="plain-button" disabled={shortcut.value === shortcut.defaultValue && !shortcut.refused} onClick={() => { setEditing(null); void setShortcut(shortcut.action, shortcut.defaultValue) }}>Reset</button>
           </div>
-          {shortcut.value?.endsWith('PrintScreen') && <p className="key-note">If Snipping Tool opens instead, turn off “Use the Print screen key to open screen capture” in Windows Settings, Accessibility, Keyboard.</p>}
-          {shortcut.refused && <p className="refused"><TriangleAlert size={12}/> Not working: Windows refused it, because another program or Windows itself is using it.</p>}
+          {shortcut.value === 'PrintScreen' && settings.snippingTool && <p className="refused"><TriangleAlert size={12}/> Snipping Tool may open instead: {printScreenSetting}.</p>}
+          {shortcut.value === 'PrintScreen' && !settings.snippingTool && <p className="key-note">While SnipRecord has this key, Print Screen no longer copies the screen by itself.</p>}
+          {shortcut.refused && <p className="refused"><TriangleAlert size={12}/> Not working: Windows refused it, because another program or Windows itself is using it.{shortcut.value === 'PrintScreen' && ` To free it, ${printScreenSetting}. Other programs, such as OneDrive, can also hold it.`}</p>}
         </div>)}
       </section>
     </div>
