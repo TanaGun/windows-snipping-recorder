@@ -1,6 +1,6 @@
 # Product Brief — Windows Snipping Recorder
 
-**Status:** Beta (0.2.0-beta.5) · **License:** MIT · **Platform:** Windows 10 & 11 only
+**Status:** Beta (0.2.0-beta.6) · **License:** MIT · **Platform:** Windows 10 & 11 only
 
 ## 1. Summary
 
@@ -32,7 +32,7 @@ Users who want to capture or record part of their work locally should have an op
 **Works:**
 
 - Region (primary display), window and full-screen PNG capture, with a delay.
-- Preview and copy to the clipboard. After a capture, a preview window (unless the app window is in front) offers Copy, Show in folder and Close. New since 0.2.0-beta.5, tested on one PC at 100% scale.
+- Preview and copy to the clipboard. After a capture, a preview window (unless the app window is in front) offers Copy, Show in folder and Close. New in 0.2.0-beta.6, tested on one PC at 100% scale.
 - Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).

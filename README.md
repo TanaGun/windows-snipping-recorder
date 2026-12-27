@@ -2,7 +2,7 @@
 
 A **local-only** screen capture and recording utility for **Windows 10 and Windows 11**. The app is called SnipRecord.
 
-**Status: beta (0.2.0-beta.5).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked are new in this version and were tested on two or three Windows 11 PCs. The preview after a capture, and automatic copy being off by default, are newer than 0.2.0-beta.5 and were tested on one PC. Annotation and history are not implemented.
+**Status: beta (0.2.0-beta.6).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked came with 0.2.0-beta.5 and were tested on two or three Windows 11 PCs. The preview after a capture, and automatic copy being off by default, are new in this version and were tested on one PC. Annotation and history are not implemented.
 
 ## What works
 
