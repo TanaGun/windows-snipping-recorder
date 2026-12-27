@@ -64,6 +64,9 @@ const LOST_LIMIT: Duration = Duration::from_secs(5 * 60);
 const LOCK_MARGIN: Duration = Duration::from_secs(1);
 /// How long a paused FFmpeg may take to end.
 const PAUSE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after unlocking recording stays paused, because the lock screen may still be
+/// fading out when Windows reports the unlock.
+const UNLOCK_SETTLE: Duration = Duration::from_millis(1500);
 /// How long after unlocking the audio devices may take to come back.
 const DEVICE_WAIT: Duration = Duration::from_secs(10);
 /// How long a gdigrab that has exited waits for a lock to be reported.
@@ -925,9 +928,10 @@ impl ActiveRecording {
     /// The PC was unlocked at `unlocked`: opens the devices again and starts a new picture,
     /// which `tend` then waits for as after a lost desktop.
     fn resume(&mut self, unlocked: Instant) {
-        if self
-            .resume_tried
-            .is_some_and(|tried| tried.elapsed() < RETRY_INTERVAL)
+        if unlocked.elapsed() < UNLOCK_SETTLE
+            || self
+                .resume_tried
+                .is_some_and(|tried| tried.elapsed() < RETRY_INTERVAL)
         {
             return;
         }

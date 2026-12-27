@@ -38,7 +38,7 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | V-08 | If FFmpeg exits during a recording, the app releases the audio devices, saves what it can and shows the error without a click. | ✅ (tested by ending FFmpeg; a full disk is untested) |
 | V-09 | With one upright display, a recording gets close to 30 different frames per second. | ✅ (27 to 30 on one test PC, 30 on one laptop) |
 | V-10 | A recording survives a temporary loss of the desktop, with sound in sync. | 🚧 (a display mode reset, simulated losses and one screen lock with sign-in; UAC prompt and Ctrl+Alt+Del untested; frames are also recorded while the PC is locked, their content was not examined) |
-| V-11 | While the PC is locked, neither picture nor sound is recorded and the audio devices are closed; recording goes on after sign-in, in sync. | 🚧 (simulated lock notification only; `ddagrab` and `gdigrab`, system audio and no audio, a pause of over 5 minutes; no real lock, no microphone) |
+| V-11 | While the PC is locked, neither picture nor sound is recorded and the audio devices are closed; recording goes on after sign-in, in sync. | 🚧 (two real locks on one laptop with `ddagrab` and system audio: no foreign frame, sound within 50 ms; simulated notification: `ddagrab` and `gdigrab`, system audio and no audio, a pause of over 5 minutes; no microphone) |
 
 ## C. Desktop features
 

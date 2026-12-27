@@ -39,7 +39,7 @@ Users who want to capture or record part of their work locally should have an op
 - A settings page: save folders, file name format, and system-wide keyboard shortcuts for the capture menu, the four captures and recording. Shortcuts work only while the app runs.
 - A capture menu on Print Screen (changeable). While SnipRecord has the key, Print Screen no longer copies the screen by itself, and Snipping Tool may still take it. Plain Print Screen was not tested.
 - Automatic copy of pictures, a tray icon, one instance, optional start with Windows.
-- A pause while the PC is locked, tested with a simulated notification only.
+- A pause while the PC is locked, tested with two real locks on one laptop and with simulated notifications.
 
 **Implemented, tested only briefly on one laptop:** microphone recording, alone or mixed with system audio (off every time the app starts).
 
@@ -77,7 +77,7 @@ The installer may download Microsoft's WebView2 Runtime if it is missing.
 
 - Audio/video sync was measured on one PC with recordings of up to 290 seconds and on one laptop with recordings of up to 72 seconds. Hours-long recordings and audio device changes during a recording have not been tested.
 - On one test PC (1280x1024) the app recorded 22 to 24 different frames per second with `gdigrab` and 27 to 30 with `ddagrab`; on one laptop (1920x1200) 21 to 23 and 30. UAC prompts have not been tested with `ddagrab`.
-- The pause on lock has not been tried with a real lock. How long after locking Windows reports it is not measured; one second before the report is cut off.
+- The pause on lock has been tried with real locks on two PCs only, never with a microphone. How long after locking Windows reports it is not measured; one second before the report is cut off.
 - Behaviour with protected content has not been surveyed.
 - Recording performance on mid-range hardware has not been measured.
 - Installers are unsigned, so SmartScreen may warn.

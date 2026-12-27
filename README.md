@@ -64,7 +64,7 @@ Each can be changed, cleared or reset. A combination needs Ctrl, Alt or Win; fun
 
 ## Recording and the lock screen
 
-With the pause setting on, locking the PC closes the audio devices and stops the picture; after you sign in, recording goes on by itself. The pauses are not in the file and the timer does not count them. About the last second before the lock is cut off as well, because Windows reports a lock slightly after it happens. There is no time limit for a lock. **This was tested with a simulated lock notification only, not by really locking a PC.** If Windows does not report locking, recording goes on and the app says so once. With the setting off, recording continues through a lock as before.
+With the pause setting on, locking the PC closes the audio devices and stops the picture; after you sign in, recording goes on by itself. The pauses are not in the file and the timer does not count them. About the last second before the lock is cut off as well, because Windows reports a lock slightly after it happens, and recording starts again about two seconds after you unlock, so that the lock screen has time to fade out. There is no time limit for a lock. **Tested with two real locks of about 19 seconds on one laptop (one display, system audio, no microphone) and with simulated lock notifications.** If Windows does not report locking, recording goes on and the app says so once. With the setting off, recording continues through a lock as before.
 
 ## Not implemented
 
