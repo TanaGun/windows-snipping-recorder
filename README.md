@@ -2,7 +2,7 @@
 
 A **local-only** screen capture and recording utility for **Windows 10 and Windows 11**. The app is called SnipRecord.
 
-**Status: beta (0.2.0-beta.5).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked are new in this version and were tested on two or three Windows 11 PCs. Annotation and history are not implemented.
+**Status: beta (0.2.0-beta.6).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked came with 0.2.0-beta.5 and were tested on two or three Windows 11 PCs. The preview after a capture, and automatic copy being off by default, are new in this version and were tested on one PC. Annotation and history are not implemented.
 
 ## What works
 
@@ -12,12 +12,13 @@ A **local-only** screen capture and recording utility for **Windows 10 and Windo
 - **Scrolling capture** of content longer than the screen, such as a web page, as one tall PNG. Drag over the area that scrolls; SnipRecord scrolls down by itself. Esc stops and saves what was captured.
 - **Capture menu:** one shortcut (Print Screen by default) shows a small bar at the top centre of the primary display with Region, Window, Full screen, Scrolling, Start/Stop recording and Close. Use the mouse, keys 1 to 5, the arrow keys with Enter, or Esc. The shortcut again, or a click elsewhere, closes it. **Window** takes the window that was in front before the menu appeared. While a capture runs, the key does nothing.
 - A capture delay of 3, 5 or 10 seconds.
-- Every picture is copied to the clipboard (can be turned off), and the latest one is previewed. A picture over 50 million pixels, or one the clipboard refuses, is still saved and the app says it was not copied. The automatic copy is kept out of the Windows cloud clipboard.
+- **Preview after a capture:** a small window shows the picture and its size, with **Copy** (also Ctrl+C), **Show in folder** and **Close** (also Esc). It appears after every picture unless the SnipRecord window is in front, where its own panel shows the picture with a Copy button. A new picture replaces the one shown. Closing it keeps the file. It can be turned off; a notification then says that the picture was saved.
+- **Nothing is copied unless you ask.** Automatic copy of every picture can be turned on in Settings; it is kept out of the Windows cloud clipboard. A picture you copy with the Copy button is an ordinary clipboard item, so Windows may sync it if you turned that on. A picture over 50 million pixels, or one the clipboard refuses, is saved and the app says it was not copied.
 - **Tray icon** with Open, the capture modes, Start/Stop recording, Settings and Quit. While recording, the icon has a red badge (with a white centre if the microphone is on; grey while paused) and the tooltip says the same. Windows may keep the icon in its overflow list until you drag it onto the taskbar.
 - **MP4 recording** of the whole desktop (all monitors) at up to 30 FPS, using an FFmpeg that you install. With exactly one display that is not rotated, FFmpeg captures with `ddagrab` (Desktop Duplication); otherwise, and if `ddagrab` does not start, with the slower `gdigrab`.
 - **System audio** (on by default) and **microphone** (off every time the app starts) in the recording, each with its own switch. With both on, they are mixed into one AAC track. The microphone is opened only while you record with its switch on. Microphone recording was tested with the built-in microphone of one laptop, in recordings of a few seconds.
 
-While the window is minimised, behind other windows or in the tray, success and failure are announced with a Windows notification without picture content. Do not disturb in Windows hides such notifications.
+While the window is minimised, behind other windows or in the tray, success and failure are announced with a Windows notification without picture content (for a picture shown in the preview window, only failures). Do not disturb in Windows hides such notifications.
 
 Captures are saved automatically as PNG files, by default in `Pictures\SnipRecord\captures`. Recordings go by default to `Pictures\SnipRecord\recordings`.
 
@@ -29,11 +30,14 @@ The gear button opens the settings page. Settings are kept in `settings.json` in
 
 | Setting | Default |
 |---|---|
-| Copy pictures automatically | On |
+| Show a preview after a capture | On |
+| Copy pictures automatically | Off |
 | Pause recording while the PC is locked | On |
 | Keep running in the tray when the window is closed | On (the first time, a notification says so) |
 | Start with Windows (starts in the tray) | Off |
 | File names | `SnipRecord 2026-12-25 21.04.33.png` |
+
+**Updating from 0.2.0-beta.5 or earlier:** a value already in `settings.json` is kept. SnipRecord writes all settings whenever it saves any, so if that file exists, automatic copy is probably on in it; turn it off on the settings page.
 
 File names use the local date and time. The other formats are `2026-12-25 21-04-33`, `SnipRecord_20261225_210433` and the names of earlier versions (`snip-<number>`, `recording-<number>`). A second file of the same second gets ` (2)`. Existing files are not renamed.
 
@@ -75,6 +79,7 @@ With the pause setting on, locking the PC closes the audio devices and stops the
 
 ## Limitations
 
+- The preview window is hidden before every picture and is excluded from screen capture, so it is not in pictures or recordings (checked in a screen recording on a PC with one display). Windows decides whether it gets the keyboard focus; if not, click it. It opens on the primary display. At 150% its layout was only simulated in the WebView.
 - The capture bar is hidden before every picture and is excluded from screen capture, so it is not in recordings. Windows notifications can be: whatever is announced while recording (for example that a picture was saved, or an error with a folder path) is in the video, and so is "Recording started", shown in the first seconds when the window is minimised or in the tray.
 - A shortcut that another program or Windows already holds cannot be used; SnipRecord says so and marks it in Settings. Programs that run as administrator, and games that read the keyboard directly, may keep shortcuts from arriving; this was not tested.
 - Shortcut names follow the US layout's key positions. Apart from Ctrl+Alt+S, only synthetic key presses were used in tests; keyboard layouts other than the test PC's were not tried. On layouts with AltGr, a Ctrl+Alt shortcut can collide with typing a character.

@@ -6,6 +6,7 @@ import {
   Settings as Gear, StopCircle, Timer, TriangleAlert, Video, X
 } from 'lucide-react'
 import { CaptureMenu } from './components/CaptureMenu'
+import { CapturePreview } from './components/CapturePreview'
 import { RegionOverlay } from './components/RegionOverlay'
 import { printScreenSetting, SettingsPage, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
@@ -158,14 +159,17 @@ function App() {
       setCapturing(false)
     }
   }
-  const showCapture = (result: NativeCapture, notices: string[] = []) => {
+  const showCapture = async (result: NativeCapture, notices: string[] = []) => {
     setCapture(result)
     const all = result.notice ? [result.notice, ...notices] : notices
     setCaptureNotices(all)
     setShowSettings(false)
     const saved = `Saved ${result.width} × ${result.height} PNG locally${result.copied ? ' and copied it' : ''}`
     setToast(saved)
-    announce([`${saved}.`, ...all].join(' '), all.length > 0)
+    // The preview window says it itself. Without it, a notification does.
+    const previewed = await invoke<boolean>('show_preview', { path: result.path, notices: all, copied: result.copied })
+      .catch(() => false)
+    if (!previewed) announce([`${saved}.`, ...all].join(' '), all.length > 0)
   }
   const takeCapture = (source: CaptureSource) => {
     if (!isTauri()) { setError(`${source} capture requires the Windows desktop build`); return }
@@ -180,21 +184,21 @@ function App() {
     return runCapture('Capture failed', async () => {
       if (source === 'Region') {
         const result = await invoke<NativeCapture | null>('capture_region', { delaySecs })
-        if (result) showCapture(result)
+        if (result) await showCapture(result)
         else setToast('Region capture cancelled')
       } else if (source === 'Scrolling') {
         const result = await invoke<ScrollCapture | null>('capture_scrolling', { delaySecs })
-        if (result) showCapture(result, result.notices)
+        if (result) await showCapture(result, result.notices)
         else setToast('Scrolling capture cancelled')
       } else {
-        showCapture(await invoke<NativeCapture>('capture_screen', { delaySecs }))
+        await showCapture(await invoke<NativeCapture>('capture_screen', { delaySecs }))
       }
     })
   }
   const captureSelectedWindow = (target: CaptureWindow) => {
     setShowWindowPicker(false)
     return runCapture('Window capture failed', async () => {
-      showCapture(await invoke<NativeCapture>('capture_window', { handle: target.handle, delaySecs }))
+      await showCapture(await invoke<NativeCapture>('capture_window', { handle: target.handle, delaySecs }))
     })
   }
   const copyCapture = async () => {
@@ -230,7 +234,7 @@ function App() {
     if (action !== 'window') return takeCapture(chosen)
     // The window in front, without the picker.
     return runCapture('Window capture failed', async () => {
-      showCapture(await invoke<NativeCapture>('capture_front_window', { handle, delaySecs }))
+      await showCapture(await invoke<NativeCapture>('capture_front_window', { handle, delaySecs }))
     })
   }
   const shortcutRef = useRef(onShortcut)
@@ -343,4 +347,4 @@ function App() {
 
 const view = window.__SNIP_VIEW__
 if (view) document.body.classList.add(`${view}-view`)
-createRoot(document.getElementById('root')!).render(view === 'region' ? <RegionOverlay /> : view === 'menu' ? <CaptureMenu /> : <App />)
+createRoot(document.getElementById('root')!).render(view === 'region' ? <RegionOverlay /> : view === 'menu' ? <CaptureMenu /> : view === 'preview' ? <CapturePreview /> : <App />)

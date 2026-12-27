@@ -158,6 +158,8 @@ pub struct Settings {
 pub struct Options {
     /// Copy every picture to the clipboard.
     pub auto_copy: bool,
+    /// Show the preview window after a capture, instead of a notification.
+    pub show_preview: bool,
     /// Record neither picture nor sound while the PC is locked.
     pub pause_on_lock: bool,
     /// Closing the window leaves SnipRecord in the tray.
@@ -172,7 +174,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
-            auto_copy: true,
+            auto_copy: false,
+            show_preview: true,
             pause_on_lock: true,
             keep_in_tray: true,
             name_format: NameFormat::default(),
@@ -691,6 +694,7 @@ pub fn set_folder(
 #[serde(rename_all = "camelCase")]
 pub enum Switch {
     AutoCopy,
+    ShowPreview,
     PauseOnLock,
     KeepInTray,
     /// Set when the note about Print Screen is dismissed.
@@ -709,6 +713,7 @@ pub fn set_option(
         let options = &mut settings.options;
         *match option {
             Switch::AutoCopy => &mut options.auto_copy,
+            Switch::ShowPreview => &mut options.show_preview,
             Switch::PauseOnLock => &mut options.pause_on_lock,
             Switch::KeepInTray => &mut options.keep_in_tray,
             Switch::PrintScreenHintShown => &mut options.print_screen_hint_shown,
@@ -744,7 +749,7 @@ fn current_folder(app: &AppHandle, folder: Folder) -> Result<PathBuf, String> {
 }
 
 /// Runs `work` on a thread of its own with COM set up, as the shell requires.
-fn on_shell_thread<T: Send + 'static>(
+pub(crate) fn on_shell_thread<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     thread::spawn(move || {
@@ -966,16 +971,20 @@ mod tests {
         assert_eq!(text(&settings, Action::Menu), Some("PrintScreen".into()));
         assert!(settings.uses_print_screen());
         let options = settings.options;
-        assert!(options.auto_copy && options.pause_on_lock && options.keep_in_tray);
+        assert!(options.show_preview && options.pause_on_lock && options.keep_in_tray);
+        // Nothing is copied unless asked, but a stored choice to copy stays.
+        assert!(!options.auto_copy);
+        let copying = Settings::parse(br#"{"autoCopy":true}"#).unwrap();
+        assert!(copying.options.auto_copy && copying.options.show_preview);
         assert_eq!(options.name_format, NameFormat::Named);
         // A file of an earlier version that gave Print Screen to something else.
         let older = Settings::parse(br#"{"shortcuts":{"fullScreen":"PrintScreen"}}"#).unwrap();
         assert_eq!(text(&older, Action::Menu), None);
         let changed = Settings::parse(
-            br#"{"autoCopy":false,"nameFormat":"compact","shortcuts":{"menu":null}}"#,
+            br#"{"showPreview":false,"nameFormat":"compact","shortcuts":{"menu":null}}"#,
         )
         .unwrap();
-        assert!(!changed.options.auto_copy && changed.options.pause_on_lock);
+        assert!(!changed.options.show_preview && changed.options.pause_on_lock);
         assert_eq!(changed.options.name_format, NameFormat::Compact);
         assert_eq!(text(&changed, Action::Menu), None);
         assert_eq!(
