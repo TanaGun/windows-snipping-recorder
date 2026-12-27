@@ -46,7 +46,8 @@ use windows::{
                 IsWindowVisible, SetCursorPos, SetForegroundWindow, SetWindowPos, ShowWindow,
                 WindowFromPoint, GA_ROOT, GWL_EXSTYLE, HWND_NOTOPMOST, HWND_TOPMOST,
                 PW_RENDERFULLCONTENT, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SW_HIDE, SW_SHOWNA, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST,
             },
         },
     },
@@ -55,6 +56,7 @@ use windows::{
 use crate::{
     captures_dir, menu,
     names::{self, Kind, Time},
+    preview,
     scroll::{Step, Stitcher},
     settings::{chosen_folder, usable_folder, Folder, SettingsState},
     shell, timestamp,
@@ -98,7 +100,7 @@ impl SavedPictures {
     }
 
     /// Canonical form of `path`, if it was saved in this session or lies in `captures`.
-    fn checked(&self, path: &Path, captures: &Path) -> Result<PathBuf, String> {
+    pub(crate) fn checked(&self, path: &Path, captures: &Path) -> Result<PathBuf, String> {
         let identity = Self::identity(path);
         let saved = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if saved.contains(&identity) && identity.is_file() {
@@ -158,8 +160,10 @@ impl MainWindowGuard {
         disable_transitions(&window);
         let handle = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
         let hwnd = HWND(handle as *mut c_void);
-        // The capture menu and SnipRecord's own notification must not be in the picture.
+        // The capture menu, the preview and SnipRecord's own notification must not be in
+        // the picture.
         menu::hide(app);
+        preview::hide(app);
         if shell::dismiss_notice() {
             thread::sleep(NOTICE_WAIT);
         }
@@ -187,13 +191,27 @@ impl Drop for MainWindowGuard {
         let (Some(in_front), Ok(hwnd)) = (self.hidden, self.window.hwnd()) else {
             return;
         };
-        // SAFETY: as above.
-        unsafe {
-            let _ = ShowWindow(HWND(hwnd.0), SW_SHOWNA);
-        }
         if in_front {
+            // SAFETY: as above.
+            unsafe {
+                let _ = ShowWindow(HWND(hwnd.0), SW_SHOWNA);
+            }
             // Windows may refuse the foreground; Tauri knows how to ask.
             let _ = self.window.set_focus();
+        } else {
+            // Where it was among the other windows. `ShowWindow` can put it above them.
+            // SAFETY: as above.
+            unsafe {
+                let _ = SetWindowPos(
+                    HWND(hwnd.0),
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_SHOWWINDOW | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
         }
     }
 }
@@ -1155,6 +1173,18 @@ pub fn capture_screen(app: AppHandle, delay_secs: u64) -> Result<CaptureResult, 
     save_image(&app, &primary_display_image()?)
 }
 
+/// The first ordinary window of another program, from the top of the z-order down.
+pub(crate) fn window_behind() -> Option<HWND> {
+    all_windows()
+        .ok()?
+        .iter()
+        .map(|window| HWND(window.handle as *mut c_void))
+        .find(|&hwnd| {
+            let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
+            style & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) == 0
+        })
+}
+
 /// The window a shortcut means: the one that was in front, or the one behind SnipRecord
 /// if that was SnipRecord itself.
 fn front_window(front: HWND) -> Result<HWND, String> {
@@ -1163,15 +1193,7 @@ fn front_window(front: HWND) -> Result<HWND, String> {
         return Err(none());
     }
     if process_of(front) == std::process::id() {
-        // Listed from the top of the z-order down.
-        return all_windows()?
-            .iter()
-            .map(|window| HWND(window.handle as *mut c_void))
-            .find(|&hwnd| {
-                let style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32;
-                style & (WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0) == 0
-            })
-            .ok_or_else(none);
+        return window_behind().ok_or_else(none);
     }
     let mut class = [0u16; 64];
     let length = unsafe { GetClassNameW(front, &mut class) }.max(0) as usize;

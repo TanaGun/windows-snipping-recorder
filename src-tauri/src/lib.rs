@@ -2,6 +2,7 @@ pub mod audio;
 mod capture;
 mod menu;
 mod names;
+mod preview;
 mod recording;
 mod region;
 mod scroll;
@@ -182,6 +183,9 @@ pub fn run() {
             if let Err(error) = menu::create(app.handle()) {
                 eprintln!("The capture menu is unavailable: {error}");
             }
+            if let Err(error) = preview::create(app.handle()) {
+                eprintln!("The preview window is unavailable: {error}");
+            }
             let handle = app.handle().clone();
             shell::start(move |request| handle_request(&handle, request));
             // Created hidden, for a start in the tray.
@@ -220,6 +224,11 @@ pub fn run() {
             settings::set_autostart,
             menu::menu_listen,
             menu::menu_choose,
+            preview::show_preview,
+            preview::preview_listen,
+            preview::preview_ready,
+            preview::close_preview,
+            preview::reveal_capture,
             show_recording_state,
             window_minimised,
             announce

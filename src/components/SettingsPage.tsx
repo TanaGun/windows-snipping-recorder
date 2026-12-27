@@ -21,6 +21,7 @@ export type Settings = {
   notice: string | null
   options: {
     autoCopy: boolean
+    showPreview: boolean
     pauseOnLock: boolean
     keepInTray: boolean
     nameFormat: string
@@ -34,8 +35,9 @@ export type Settings = {
 
 export const printScreenSetting = 'turn off “Use the Print screen key to open screen capture” in Windows Settings, Accessibility, Keyboard'
 
-const switches: { option: 'autoCopy' | 'pauseOnLock' | 'keepInTray'; title: string; help: string }[] = [
-  { option: 'autoCopy', title: 'Copy pictures automatically', help: 'Every picture goes to the clipboard, except those over 50 million pixels.' },
+const switches: { option: 'showPreview' | 'autoCopy' | 'pauseOnLock' | 'keepInTray'; title: string; help: string }[] = [
+  { option: 'showPreview', title: 'Show a preview after a capture', help: 'A window with Copy, Show in folder and Close, unless SnipRecord is in front. Off: a notification.' },
+  { option: 'autoCopy', title: 'Copy pictures automatically', help: 'Off: copy from the preview when you want to. On: every picture goes to the clipboard at once, except those over 50 million pixels.' },
   { option: 'pauseOnLock', title: 'Pause recording while the PC is locked', help: 'Records neither picture nor sound until you sign in again. Applies from the next recording.' },
   { option: 'keepInTray', title: 'Keep running in the tray when the window is closed', help: 'Off: closing the window quits SnipRecord.' },
 ]
@@ -152,7 +154,7 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
       <div className="settings-column">
       <section className="settings-card">
         <h2>Capture and recording</h2>
-        {switches.slice(0, 2).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
+        {switches.slice(0, 3).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
         <div className="setting">
           <b>File names</b>
           <select aria-label="File name format" value={settings.options.nameFormat} onChange={(event) => void change('Setting not changed', 'set_name_format', { format: event.target.value })}>
@@ -163,7 +165,7 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
       </section>
       <section className="settings-card">
         <h2>Tray and startup</h2>
-        {switches.slice(2).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
+        {switches.slice(3).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
         <Switch title="Start with Windows" help="Starts in the tray when you sign in. The microphone is off." on={settings.autostart.on} onToggle={() => void change('Setting not changed', 'set_autostart', { on: !settings.autostart.on })}/>
         {settings.autostart.note && <p className="refused"><TriangleAlert size={12}/> {settings.autostart.note} Switch it on to register this copy.</p>}
       </section>

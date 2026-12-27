@@ -21,8 +21,9 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-11 | When pictures cannot be joined reliably, scrolling stops, saves the certain part and says so. | 🚧 (unit tests, one slow-loading page and public pages with changing content or pop-ups) |
 | C-12 | Esc, mouse movement or another window in front stops scrolling and saves what was captured. | 🚧 (Esc and mouse movement tested; a permission request seen once on a public page; another program in front by source review) |
 | C-13 | A shortcut (Print Screen by default) opens a menu of capture modes, usable by mouse and keyboard; neither the menu nor the app window is in a picture. | 🚧 (Ctrl+Print Screen by synthetic presses on one PC at 100%, Ctrl+Alt+S pressed by hand on one laptop at 150%, with the window open and in the tray; plain Print Screen never opened it so far: another program held the key on one PC) |
-| C-14 | Every picture is copied to the clipboard unless turned off; if that fails, the picture is still saved and the user is told. | 🚧 (copy and off tested; the over-50-million-pixel rule by unit test only; a failing clipboard not tested) |
+| C-14 | A picture is copied to the clipboard only on request, or automatically if that is turned on (off by default); if an automatic copy fails, the picture is still saved and the user is told. | 🚧 (no copy by default, Copy, Ctrl+C, automatic copy and a stored choice tested; the over-50-million-pixel rule by unit test only; a failing clipboard not tested) |
 | C-15 | File names follow a chosen date and time format and never overwrite a file. | ✅ |
+| C-16 | After a capture a preview window offers Copy, Show in folder and Close, unless the app window is in front; it is in no picture or recording and can be turned off. | 🚧 (one PC with one display at 100%, synthetic input; 150% simulated in the WebView; not used by hand) |
 
 ## B. Recording
 
