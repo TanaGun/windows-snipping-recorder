@@ -1,6 +1,6 @@
 # Product Brief — Windows Snipping Recorder
 
-**Status:** Beta (0.2.0-beta.4) · **License:** MIT · **Platform:** Windows 10 & 11 only
+**Status:** Beta (0.2.0-beta.5) · **License:** MIT · **Platform:** Windows 10 & 11 only
 
 ## 1. Summary
 
@@ -37,7 +37,7 @@ Users who want to capture or record part of their work locally should have an op
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).
 - A settings page: save folders, file name format, and system-wide keyboard shortcuts for the capture menu, the four captures and recording. Shortcuts work only while the app runs.
-- A capture menu on Print Screen (changeable). While SnipRecord has the key, Print Screen no longer copies the screen by itself, and Snipping Tool may still take it. Plain Print Screen was not tested.
+- A capture menu on Print Screen (changeable). While SnipRecord has the key, Print Screen no longer copies the screen by itself, and Snipping Tool may still take it. Plain Print Screen has not been seen working yet; Ctrl+Alt+S was tested by hand on one laptop.
 - Automatic copy of pictures, a tray icon, one instance, optional start with Windows.
 - A pause while the PC is locked, tested with two real locks on one laptop and with simulated notifications.
 
