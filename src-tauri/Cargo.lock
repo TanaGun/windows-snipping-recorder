@@ -4338,11 +4338,12 @@ dependencies = [
 
 [[package]]
 name = "windows-snipping-recorder"
-version = "0.2.0-beta.4"
+version = "0.2.0-beta.5"
 dependencies = [
  "arboard",
  "image",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "wasapi",
