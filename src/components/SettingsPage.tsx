@@ -1,9 +1,9 @@
-import { useEffect, useState, type MutableRefObject } from 'react'
+import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, FolderOpen, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, FolderOpen, Image, TriangleAlert, Video } from 'lucide-react'
 
 export type ShortcutAction = 'menu' | 'region' | 'window' | 'fullScreen' | 'scrolling' | 'recording'
-type Folder = 'pictures' | 'recordings'
+export type Folder = 'pictures' | 'recordings'
 type FolderSetting = { path: string; isDefault: boolean }
 export type ShortcutSetting = {
   action: ShortcutAction
@@ -49,9 +49,9 @@ function Switch({ title, help, on, onToggle }: { title: string; help: string; on
   </div>
 }
 
-const folders: { folder: Folder; title: string }[] = [
-  { folder: 'pictures', title: 'Pictures' },
-  { folder: 'recordings', title: 'Recordings' },
+const folders: { folder: Folder; title: string; icon: typeof Image }[] = [
+  { folder: 'pictures', title: 'Pictures folder (screenshots)', icon: Image },
+  { folder: 'recordings', title: 'Videos folder (screen recordings)', icon: Video },
 ]
 const modifierKeys = /^(Control|Shift|Alt|Meta|OS)(Left|Right)?$/
 
@@ -67,9 +67,15 @@ type Props = {
   /** Set while the Windows folder dialog is open. */
   dialogOpen: MutableRefObject<boolean>
   onBack: () => void
+  /** The folder the page was opened for. */
+  focus: Folder | null
 }
 
-export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }: Props) {
+export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack, focus }: Props) {
+  const body = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (focus) body.current?.querySelector<HTMLButtonElement>(`[data-folder=${focus}] button`)?.focus()
+  }, [])
   const [editing, setEditing] = useState<ShortcutAction | null>(null)
   const [choosing, setChoosing] = useState(false)
 
@@ -150,7 +156,22 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
       <button className="plain-button" onClick={onBack}><ArrowLeft size={15}/> Back</button>
       <h1>Settings</h1>
     </div>
-    <div className="settings-body">
+    <div className="settings-body" ref={body}>
+      <section className="settings-card save-folders">
+        <h2>Save folders</h2>
+        <p>New files go directly into the folder. Files already saved are not moved. A change during a recording applies to the next one.</p>
+        <div className="folder-pair">
+          {folders.map(({ folder, title, icon: Icon }) => <div className="setting" key={folder} data-folder={folder}>
+            <b><Icon size={14} aria-hidden="true"/> {title}{settings[folder].isDefault && <small>Default</small>}</b>
+            <p className="folder-path">{settings[folder].path}</p>
+            <div className="setting-buttons">
+              <button className="plain-button" aria-label={`Change: ${title}`} disabled={choosing} onClick={() => chooseFolder(folder)}>Change</button>
+              <button className="plain-button" aria-label={`Open folder: ${title}`} onClick={() => openFolder(folder)}><FolderOpen size={13}/> Open folder</button>
+              <button className="plain-button" aria-label={`Use default: ${title}`} disabled={choosing || settings[folder].isDefault} onClick={() => setFolder(folder, null)}>Use default</button>
+            </div>
+          </div>)}
+        </div>
+      </section>
       <div className="settings-column">
       <section className="settings-card">
         <h2>Capture and recording</h2>
@@ -168,19 +189,6 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack }
         {switches.slice(3).map(({ option, title, help }) => <Switch key={option} title={title} help={help} on={settings.options[option]} onToggle={() => void change('Setting not changed', 'set_option', { option, value: !settings.options[option] })}/>)}
         <Switch title="Start with Windows" help="Starts in the tray when you sign in. The microphone is off." on={settings.autostart.on} onToggle={() => void change('Setting not changed', 'set_autostart', { on: !settings.autostart.on })}/>
         {settings.autostart.note && <p className="refused"><TriangleAlert size={12}/> {settings.autostart.note} Switch it on to register this copy.</p>}
-      </section>
-      <section className="settings-card">
-        <h2>Save folders</h2>
-        <p>New files go directly into the folder. Files already saved are not moved. A change during a recording applies to the next one.</p>
-        {folders.map(({ folder, title }) => <div className="setting" key={folder} data-folder={folder}>
-          <b>{title}{settings[folder].isDefault && <small>Default</small>}</b>
-          <p className="folder-path">{settings[folder].path}</p>
-          <div className="setting-buttons">
-            <button className="plain-button" disabled={choosing} onClick={() => chooseFolder(folder)}>Change</button>
-            <button className="plain-button" onClick={() => openFolder(folder)}><FolderOpen size={13}/> Open folder</button>
-            <button className="plain-button" disabled={choosing || settings[folder].isDefault} onClick={() => setFolder(folder, null)}>Use default</button>
-          </div>
-        </div>)}
       </section>
       </div>
       <section className="settings-card">

@@ -1,4 +1,4 @@
-.edit-tools{display:flex;flex-wrap:wrap;gap:4px 10px;flex:none}
+.edit-tools{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;flex:none}
 .edit-tools>div{display:flex;gap:2px}
 .edit-tools button{display:grid;place-items:center;width:28px;height:28px;padding:0;background:#242531;border:1px solid #343543;border-radius:6px;color:#c6c8d2}
 .edit-tools button:hover:enabled{border-color:#877bff}
@@ -8,7 +8,13 @@
 .edit-tools .swatch span{width:14px;height:14px;border-radius:50%;border:1px solid #8b8d9c}
 .edit-tools .level{width:24px}
 .edit-tools .level span{border-radius:50%;background:currentColor}
+.edit-tools .word{font-size:11px;width:30px}
+.edit-tools output{align-self:center;width:36px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:#c6c8d2}
+.edit-tools .font{flex:1 1 70px;min-width:70px;max-width:200px;height:28px;font:inherit;font-size:12px;color:#ecedf3;background:#242531;border:1px solid #343543;border-radius:6px}
+/* Two rows in the smallest window. */
+@media (max-width:600px){.edit-tools{gap:4px 6px}.edit-tools>div{gap:1px}.edit-tools button{width:25px;height:26px}.edit-tools .swatch{width:21px}.edit-tools .level{width:20px}.edit-tools .word{width:27px}.edit-tools output{width:32px;font-size:10px}.edit-tools .font{height:26px;font-size:11px}}
 .edit-frame{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;background:#15161e;border:1px solid #2c2d3a;border-radius:8px}
+.edit-frame.zoomed{overflow:auto}
 .edit-sheet{position:relative;flex:none;margin:auto;overflow:clip;touch-action:none;user-select:none}
 .edit-sheet.drawing{cursor:crosshair}
 .edit-sheet.typing{cursor:text}

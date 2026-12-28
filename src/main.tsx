@@ -8,7 +8,7 @@ import {
 import { CaptureMenu } from './components/CaptureMenu'
 import { CapturePreview } from './components/CapturePreview'
 import { RegionOverlay } from './components/RegionOverlay'
-import { printScreenSetting, SettingsPage, type Settings, type ShortcutAction } from './components/SettingsPage'
+import { printScreenSetting, SettingsPage, type Folder, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
 import './styles/app.css'
 
@@ -69,6 +69,8 @@ function App() {
   const [showWindowPicker, setShowWindowPicker] = useState(false)
   const [captureNotices, setCaptureNotices] = useState<string[]>([])
   const [showSettings, setShowSettings] = useState(false)
+  const [settingsFocus, setSettingsFocus] = useState<Folder | null>(null)
+  const [recorded, setRecorded] = useState('')
   const [settings, setSettings] = useState<Settings | null>(null)
   const [dismissedNotice, setDismissedNotice] = useState('')
   const folderDialogOpen = useRef(false)
@@ -92,6 +94,7 @@ function App() {
         const result = await invoke<NativeRecording>('stop_screen_recording')
         setPhase('idle')
         setWarnings(result.warnings)
+        setRecorded(result.path)
         setToast(`Saved MP4 locally: ${result.path}`)
         announce(['Recording saved.', ...result.warnings].join(' '), result.warnings.length > 0)
       } else {
@@ -218,8 +221,9 @@ function App() {
   }
 
   // Read again each time, because Windows may have changed what starts with it.
-  const openSettings = (open: boolean) => {
+  const openSettings = (open: boolean, folder: Folder | null = null) => {
     setShowDelays(false)
+    setSettingsFocus(folder)
     setShowSettings(open)
     if (open && isTauri()) void invoke<Settings>('get_settings').then(setSettings)
   }
@@ -276,6 +280,12 @@ function App() {
     return action === 'window' ? `${shortcut.label} captures the window in front` : `Shortcut: ${shortcut.label}`
   }
 
+  // Where a file went leads to where that is chosen.
+  const savedLine = (path: string, folder: Folder) => <div className="saved-line">
+    <p className="saved-path" title={path}>Saved to {path}</p>
+    <button className="plain-button" aria-label={`Change folder for ${folder === 'pictures' ? 'pictures' : 'videos'}`} title="Open this folder setting" disabled={!settings} onClick={() => openSettings(true, folder)}>Change folder</button>
+  </div>
+
   // In the layout flow, so a notice shrinks what is above it instead of covering a control.
   const notices = <div className="notices">
     {error && <div className="toast error" role="alert"><OctagonX size={17}/><span>{error}</span><button aria-label="Dismiss error" onClick={() => setError('')}><X size={15}/></button></div>}
@@ -296,7 +306,7 @@ function App() {
     </header>
 
     {showSettings && settings ? <div className="settings-page">
-      <SettingsPage settings={settings} onChange={setSettings} onError={settingsError} dialogOpen={folderDialogOpen} onBack={() => setShowSettings(false)}/>
+      <SettingsPage settings={settings} onChange={setSettings} onError={settingsError} dialogOpen={folderDialogOpen} onBack={() => setShowSettings(false)} focus={settingsFocus}/>
       {notices}
     </div> : <>
     <section className="capture-panel">
@@ -323,6 +333,7 @@ function App() {
         {([['System audio', systemAudio, setSystemAudio], ['Microphone', microphone, setMicrophone]] as const).map(([label, on, set]) => <button key={label} type="button" role="switch" aria-checked={on} className="toggle" disabled={phase !== 'idle'} onClick={() => set(!on)}><span className="toggle-track" aria-hidden="true"/>{label}</button>)}
       </div>
       <button className={`record-button ${recording ? 'stop' : ''}`} disabled={phase === 'starting' || phase === 'saving'} title={tooltip('recording')} onClick={() => toggleRecording()}>{recording ? <StopCircle size={18}/> : <Video size={18}/>} {phase === 'starting' ? 'Starting…' : phase === 'saving' ? 'Saving…' : recording ? 'Stop recording' : 'Start recording'}</button>
+      {recorded && phase === 'idle' && savedLine(recorded, 'recordings')}
     </section>
 
     <div className="preview-column">
@@ -333,7 +344,7 @@ function App() {
         </div>
         <div className="preview-body">
           {capture
-            ? <><div className={`preview-frame ${capture.height > capture.width * 1.5 ? 'tall' : ''}`} key={capture.path}><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/></div><p className="saved-path" title={capture.path}>Saved to {capture.path}</p></>
+            ? <><div className={`preview-frame ${capture.height > capture.width * 1.5 ? 'tall' : ''}`} key={capture.path}><img className="native-preview" src={convertFileSrc(capture.path)} alt="Captured screen"/></div>{savedLine(capture.path, 'pictures')}</>
             : <div className="preview-empty"><Image size={28}/><p>No capture yet</p></div>}
         </div>
       </section>

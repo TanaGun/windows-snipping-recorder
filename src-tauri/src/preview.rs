@@ -53,9 +53,9 @@ const NOTICE_HEIGHT: f64 = 48.0;
 const READY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The window is made at least this large for editing, in logical pixels.
 const EDITING: (f64, f64) = (760.0, 600.0);
-/// The width of a scrollbar with a little to spare, and the height of the row of tools.
+/// The width of a scrollbar with a little to spare, and the height of the two rows of tools.
 const SCROLLBAR: f64 = 22.0;
-const TOOLS_HEIGHT: f64 = 40.0;
+const TOOLS_HEIGHT: f64 = 72.0;
 /// The longest wait for the page to save its edits.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Time the next preview has to say how saving went, before a notification does.

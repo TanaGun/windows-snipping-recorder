@@ -25,6 +25,7 @@ wasapi = "0.28"
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }
 windows = { version = "0.62", features = [
   "Win32_Foundation",
+  "Win32_Graphics_DirectWrite",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Storage_Xps",

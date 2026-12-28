@@ -1,6 +1,7 @@
 pub mod audio;
 mod capture;
 mod editing;
+mod fonts;
 mod menu;
 mod names;
 mod preview;
@@ -237,6 +238,7 @@ pub fn run() {
             editing::save_edited,
             editing::save_picture_as,
             editing::copy_edited,
+            fonts::list_fonts,
             show_recording_state,
             window_minimised,
             announce

@@ -33,7 +33,8 @@ Users who want to capture or record part of their work locally should have an op
 
 - Region (primary display), window and full-screen PNG capture, with a delay.
 - Preview and copy to the clipboard. After a capture, a preview window (unless the app window is in front) offers Copy, Show in folder and Close. New in 0.2.0-beta.6, tested on one PC at 100% scale.
-- Basic editing in that window (crop, pen, highlighter, arrow, rectangle, text, hide, undo and redo), **Save** as a new file and **Save as**. New in 0.2.0-beta.7; tested on one PC with synthetic input. Not for pictures over 50 million pixels. Unsaved edits are saved before a new capture or Quit, and are lost at sign-out.
+- Basic editing in that window (crop, pen, highlighter, arrow, rectangle, text, hide, undo and redo), **Save** as a new file and **Save as**. New in 0.2.0-beta.7; tested on one PC with synthetic input. Not for pictures over 50 million pixels. Unsaved edits are saved before a new capture or Quit, and are lost at sign-out. The editor has been used by hand once, on a laptop at 150% (rectangles, arrows, a cover and Thai text).
+- Not in a release yet, tested on one PC with synthetic input only: selecting, moving, resizing, restyling and deleting what was drawn and retyping text; zoom from fit to 400%; a choice among installed fonts for text (no bold or italic, no multiple selection or rotation); the save folders at the top of the settings page and **Change folder** in the main window.
 - Scrolling capture: one tall PNG of an area that scrolls (vertical only, primary display, from the current position downwards). Animated, changing, slow-loading or exactly repeating content and pop-ups can stop it early.
 - MP4 recording of the desktop (all monitors) at up to 30 FPS, using an FFmpeg the user installs. A display connected during a one-display recording is not added.
 - Optional system audio in the recording (on by default).

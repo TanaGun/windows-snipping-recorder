@@ -2,7 +2,7 @@
 
 A **local-only** screen capture and recording utility for **Windows 10 and Windows 11**. The app is called SnipRecord.
 
-**Status: beta (0.2.0-beta.7).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked came with 0.2.0-beta.5 and were tested on two or three Windows 11 PCs. The preview after a capture, and automatic copy being off by default, came with 0.2.0-beta.6. Editing in the preview window and **Save as** are new in this version and were tested on one PC with synthetic input. History is not implemented.
+**Status: beta (0.2.0-beta.7).** PNG screenshots and MP4 screen recording with optional system audio work, and there is a settings page for save folders and keyboard shortcuts. Microphone recording has only been tested briefly, on one laptop. The settings page, capture menu, tray icon and pause while the PC is locked came with 0.2.0-beta.5 and were tested on two or three Windows 11 PCs. The preview after a capture, and automatic copy being off by default, came with 0.2.0-beta.6. Editing in the preview window and **Save as** are new in this version. They were tested on one PC with synthetic input, and the editor has been used by hand once, on a laptop at 150% (rectangles, arrows, a cover and Thai text). Selecting and changing what was drawn, zoom, the choice of font and **Change folder** came after this version, are not in a release yet, and were tested with synthetic input only. History is not implemented.
 
 ## What works
 
@@ -14,6 +14,9 @@ A **local-only** screen capture and recording utility for **Windows 10 and Windo
 - A capture delay of 3, 5 or 10 seconds.
 - **Preview after a capture:** a small window shows the picture and its size, with **Edit**, **Copy** (also Ctrl+C), **Save as…**, **Show in folder** and **Close** (also Esc; in a narrow window the last two are icons). It appears after every picture unless the SnipRecord window is in front, where its own panel shows the picture with a Copy button. A new picture replaces the one shown. Closing it keeps the file. It can be turned off; a notification then says that the picture was saved.
 - **Basic editing in the preview window** (button **Edit**): Crop, Pen, Highlighter, Arrow, Rectangle, Text (Thai, English, IME input) and Hide, with six colours and three thicknesses, which are also the text sizes. Undo (Ctrl+Z), Redo (Ctrl+Y or Ctrl+Shift+Z) and Discard all edits (Undo brings them back). Text ends with Esc, Ctrl+Enter or a click elsewhere; Enter starts a new line. The result has the full resolution of the picture; pixels you did not edit are unchanged.
+- **Select** (in the editor): click a pen or highlighter stroke, arrow, rectangle, text or cover; the topmost one under the pointer is taken, with a tolerance of a few screen pixels. A rectangle is taken by its frame, not its inside. Drag to move it; handles resize rectangles and covers and move the ends of an arrow; the colour and thickness or text size buttons change it; Delete removes it; the arrow keys move it by 1 pixel, with Shift by 10. Double click or Enter on a text types in it again. Each change is one Undo step (a held arrow key is one). The marks of the selection are not in saved or copied pictures. **If you move or remove a cover, what was under it is visible again.**
+- **Zoom** (in the editor): fit to width (the default), 100%, 150%, 200%, 300% and 400% (screen pixels for one picture pixel), with the buttons, Ctrl+wheel around the pointer, and Ctrl+0 for fit. Zoomed pictures scroll in both directions; only the visible part is drawn.
+- **Font** for text: a list in the toolbar, shown for the Text tool or a selected text, with the families installed in Windows (read by the app; nothing is downloaded). The default (Segoe UI, semibold) comes first, then fonts with Thai letters, then the others; symbol fonts and `@` variants are left out. Heavier or narrower faces that Windows files under a family, such as Arial Black, are not listed separately. Other fonts are drawn in regular weight. Letters a font does not have, such as Thai, come from Segoe UI or Leelawadee UI, on the screen and in the file. The choice is remembered; a font that is gone falls back to the default.
 - **Save** (Ctrl+S) writes a new file into the pictures folder, named by your file name format with ` (edited)`; nothing is overwritten and the picture as captured stays. **Save as…** asks where to put a PNG, edited or not; Windows asks before replacing a file, and the new content is written beside it first, so a failure leaves the old file. **Copy** copies what you see.
 - **Hide** covers an area with a solid colour; nothing of what was under it is in the saved or copied picture. **The picture as captured still contains it**, as does anything saved or copied before you hid it. SnipRecord says where the original is and does not delete it.
 - **Edits are not dropped silently.** Close or Esc asks Save, Discard or Cancel (Esc first leaves the text or tool). A new capture or Quit saves unsaved edits as a new ` (edited)` file without asking; if that fails, they stay in the preview window and you are told. **At sign-out or shutdown, and if an installer or uninstaller ends the app, unsaved edits are lost.**
@@ -49,7 +52,7 @@ File names use the local date and time. The other formats are `2026-12-25 21-04-
 
 ### Save folders
 
-Pictures and recordings each have a folder, with **Change**, **Open folder** and **Use default**. A folder is accepted only if SnipRecord can create and remove a file in it. New files go directly into it; files already saved are not moved. A change during a recording applies to the next one.
+Pictures (screenshots) and videos (screen recordings) each have a folder, at the top of the settings page, with **Change**, **Open folder** and **Use default**. In the main window, **Change folder** beside the path of the last picture or video opens the settings there. A folder is accepted only if SnipRecord can create and remove a file in it. New files go directly into it; files already saved are not moved. A change during a recording applies to the next one.
 
 If a chosen folder is not available (for example a removed USB stick), a capture or recording does not start and the app says why. If a finished picture cannot be written there, it is saved in the default folder and a notice says so.
 
@@ -76,7 +79,8 @@ With the pause setting on, locking the PC closes the audio devices and stops the
 
 ## Not implemented
 
-- Editing in the main window's panel, or of pictures captured earlier. Layers and stickers. A drawn shape cannot be moved or changed; undo it.
+- Editing in the main window's panel, or of pictures captured earlier. Layers and stickers.
+- In the editor: selecting several things at once, rotating, changing which lies on top, resizing pen and highlighter strokes by handles, and selecting a crop (undo it instead). Bold or italic text.
 - History.
 - Recording a single region or window.
 - Choosing a monitor.
@@ -84,9 +88,9 @@ With the pause setting on, locking the PC closes the audio devices and stops the
 ## Limitations
 
 - **Edit** is disabled for pictures over 50 million pixels, or with a side over 32,767 pixels; they can still be saved elsewhere with **Save as…**. Editing a large picture takes much memory: on one test PC the app's processes together peaked at about 0.9 GB for 1000 x 30,000 pixels and about 1.7 GB for 1600 x 30,000 and 7000 x 7000 (private memory, including what earlier pictures of the same run had not yet given back). Saving took up to 1.3 s and copying up to 1.9 s. A PC with little memory was not tried.
-- A picture wider than the window is shown smaller while editing. There is no zoom, so fine work on a very wide or large picture is limited.
+- At fit, a picture wider than the window is shown smaller while editing; zoom in for fine work. You move around a zoomed picture with the wheel and the scrollbars, not by dragging. In the smallest window the tools take two rows and a zoomed picture has little room.
 - No capture starts while the **Save as** window is open; the app says so. The window and its questions are excluded from screen capture a few milliseconds after they appear. Small windows that Windows or WebView2 open on top of them, such as hover tooltips and menus, may still show in a recording; this was not tested.
-- Editing was tested with synthetic mouse, key and text input, not by hand. The IME was simulated through the browser's debugging interface; no real Thai or other IME was used. 150% was emulated or forced in the WebView, not a scaled display.
+- Editing was tested with synthetic mouse, key and text input; by hand it was used once (see Status), which did not include selecting, zoom or the font list. The IME was simulated through the browser's debugging interface; no real Thai or other IME was used. In the automated tests 150% was emulated or forced in the WebView, not a scaled display. The open font list is drawn by the WebView in a window of its own; choosing in it was tested with synthetic keys only. Fonts were tried as installed on one PC.
 - The preview window is hidden before every picture and is excluded from screen capture, so it is not in pictures or recordings (checked in a screen recording on a PC with one display). Windows decides whether it gets the keyboard focus; if not, click it. It opens on the primary display. At 150% its layout was only simulated in the WebView.
 - The capture bar is hidden before every picture and is excluded from screen capture, so it is not in recordings. Windows notifications can be: whatever is announced while recording (for example that a picture was saved, or an error with a folder path) is in the video, and so is "Recording started", shown in the first seconds when the window is minimised or in the tray.
 - A shortcut that another program or Windows already holds cannot be used; SnipRecord says so and marks it in Settings. Programs that run as administrator, and games that read the keyboard directly, may keep shortcuts from arriving; this was not tested.
@@ -154,6 +158,8 @@ cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
 ```
+
+`npm run test` builds and also runs the tests of the editor's rules (`tests/`), which need Node.js 22.18 or newer; CI does not run them.
 
 ## Releases
 
