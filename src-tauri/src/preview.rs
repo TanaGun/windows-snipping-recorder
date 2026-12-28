@@ -1,12 +1,15 @@
 //! The preview after a capture: a window of its own with the picture and what can be done
 //! with it. It is made once and kept hidden, like the capture menu, and it is never in a
 //! picture or a recording.
+//!
+//! The page edits the picture. It says here whether there are edits that are not saved, so
+//! that nothing drops them: a new capture and Quit have them saved first, and closing asks.
 
 use std::{
     path::Path,
     sync::{
         atomic::{AtomicIsize, Ordering},
-        Mutex, MutexGuard, PoisonError,
+        Condvar, Mutex, MutexGuard, PoisonError,
     },
     thread,
     time::Duration,
@@ -36,7 +39,7 @@ use crate::{
     capture::{self, SavedPictures},
     captures_dir,
     settings::{on_shell_thread, SettingsState},
-    MAIN,
+    shell, MAIN,
 };
 
 pub const LABEL: &str = "preview";
@@ -48,6 +51,17 @@ const AROUND: (f64, f64) = (28.0, 84.0);
 const NOTICE_HEIGHT: f64 = 48.0;
 /// The page says when the picture is there. If it does not, the window appears anyway.
 const READY_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The window is made at least this large for editing, in logical pixels.
+const EDITING: (f64, f64) = (760.0, 600.0);
+/// The width of a scrollbar with a little to spare, and the height of the row of tools.
+const SCROLLBAR: f64 = 22.0;
+const TOOLS_HEIGHT: f64 = 40.0;
+/// The longest wait for the page to save its edits.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
+/// Time the next preview has to say how saving went, before a notification does.
+const CLAIM_TIME: Duration = Duration::from_secs(2);
+/// Time to read that the original still has what was hidden, before Quit goes on.
+const QUIT_READING: Duration = Duration::from_secs(6);
 
 /// The window that was in front when the preview appeared.
 static PREVIOUS: AtomicIsize = AtomicIsize::new(0);
@@ -65,8 +79,41 @@ pub struct Shot {
     copied: bool,
 }
 
+/// What the page is told.
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Message {
+    Shot {
+        shot: Option<Shot>,
+    },
+    /// The close button was pressed while edits are not saved.
+    Ask,
+    /// Save the edits now, without asking.
+    Flush,
+    Notice {
+        text: String,
+    },
+}
+
+/// How saving without asking went: what was saved, or why nothing was.
+#[derive(Clone)]
+pub struct Outcome {
+    pub result: Result<String, String>,
+    /// Said by a notification: the original still has what was hidden. Short, because
+    /// Windows cuts a notification off.
+    pub warning: Option<String>,
+}
+
 struct Preview {
-    listener: Option<Channel<Option<Shot>>>,
+    listener: Option<Channel<Message>>,
+    /// `shot` has edits that are not saved.
+    dirty: bool,
+    /// The page was asked to save them and has not answered.
+    flushing: bool,
+    /// The answer, until it has been passed on.
+    outcome: Option<Outcome>,
+    /// Counts the answers, so that an old one is not told late.
+    answers: u64,
     shot: Option<Shot>,
     /// The window has not appeared yet for `shot`.
     pending: bool,
@@ -76,6 +123,10 @@ struct Preview {
 /// Never held across a call to a window.
 static PREVIEW: Mutex<Preview> = Mutex::new(Preview {
     listener: None,
+    dirty: false,
+    flushing: false,
+    outcome: None,
+    answers: 0,
     shot: None,
     pending: false,
     last_id: 0,
@@ -85,11 +136,53 @@ fn state() -> MutexGuard<'static, Preview> {
     PREVIEW.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Signalled when the page has answered a request to save.
+static ANSWERED: Condvar = Condvar::new();
+
 impl Preview {
     fn send(&self) {
+        self.tell(Message::Shot {
+            shot: self.shot.clone(),
+        });
+    }
+
+    fn tell(&self, message: Message) {
         if let Some(channel) = &self.listener {
-            let _ = channel.send(self.shot.clone());
+            let _ = channel.send(message);
         }
+    }
+
+    fn unsaved(&self) -> bool {
+        self.shot.is_some() && self.dirty
+    }
+
+    fn release(&mut self) {
+        self.shot = None;
+        self.pending = false;
+        self.dirty = false;
+        self.flushing = false;
+        self.send();
+    }
+
+    /// Asks the page to save its edits, unless it has been asked already.
+    fn flush(&mut self) {
+        if !self.flushing {
+            self.flushing = true;
+            self.outcome = None;
+            self.pending = false;
+            self.tell(Message::Flush);
+        }
+    }
+
+    /// The page has answered. What was saved is let go of; otherwise the edits stay.
+    fn answer(&mut self, outcome: Outcome) -> u64 {
+        if outcome.result.is_ok() {
+            self.release();
+        }
+        self.flushing = false;
+        self.outcome = Some(outcome);
+        self.answers += 1;
+        self.answers
     }
 }
 
@@ -115,7 +208,7 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            close(&handle);
+            close_requested(&handle);
         }
     });
     Ok(())
@@ -137,7 +230,22 @@ fn is_front(window: &WebviewWindow) -> bool {
     window.hwnd().is_ok_and(|hwnd| hwnd.0 == front.0)
 }
 
-/// Hides the preview before a picture is taken, and notes what was in front.
+/// The close button of the window: the page asks first, if something would be lost.
+fn close_requested(app: &AppHandle) {
+    {
+        let preview = state();
+        if preview.unsaved() {
+            preview.tell(Message::Ask);
+            drop(preview);
+            present(app);
+            return;
+        }
+    }
+    close(app);
+}
+
+/// Hides the preview before a picture is taken, and notes what was in front. Unsaved edits
+/// are saved by the page meanwhile; the capture does not wait for that.
 pub fn hide(app: &AppHandle) {
     // SAFETY: only returns a handle.
     let front = unsafe { GetForegroundWindow() };
@@ -153,18 +261,29 @@ pub fn hide(app: &AppHandle) {
         capture::window_behind().map_or(0, |window| window.0 as isize)
     };
     BEFORE_CAPTURE.store(before, Ordering::SeqCst);
-    close(app);
+    let unsaved = {
+        let mut preview = state();
+        let unsaved = preview.unsaved();
+        if unsaved {
+            preview.flush();
+        }
+        unsaved
+    };
+    if unsaved {
+        hide_window(app);
+    } else {
+        close(app);
+    }
 }
 
-/// Hides the preview, lets go of the picture and gives the window that was in front its
-/// place back.
+/// Hides the preview and lets go of the picture.
 fn close(app: &AppHandle) {
-    {
-        let mut preview = state();
-        preview.shot = None;
-        preview.pending = false;
-        preview.send();
-    }
+    state().release();
+    hide_window(app);
+}
+
+/// Hides the window and gives the window that was in front its place back.
+fn hide_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
@@ -261,6 +380,23 @@ fn appear(app: &AppHandle, id: u64) {
     };
     PREVIOUS.store(previous, Ordering::SeqCst);
     place(app, &window, &shot);
+    raise(&window);
+}
+
+/// Shows the window again as it is, with the edits in it.
+fn present(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(LABEL) {
+            if !capture::active() {
+                let _ = window.unminimize();
+                raise(&window);
+            }
+        }
+    });
+}
+
+fn raise(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.set_focus();
     // Windows may refuse the focus. The window is then at least on top of the others,
@@ -283,6 +419,135 @@ fn appear(app: &AppHandle, id: u64) {
     }
 }
 
+/// The picture of preview `id`, if it is still the one held.
+pub fn shot_path(id: u64) -> Result<String, String> {
+    state()
+        .shot
+        .as_ref()
+        .filter(|shot| shot.id == id)
+        .map(|shot| shot.path.clone())
+        .ok_or_else(|| "That picture is no longer in the preview.".to_string())
+}
+
+/// The size of the picture of preview `id`, which an edited one cannot exceed.
+pub fn shot_size(id: u64) -> Result<(u32, u32), String> {
+    state()
+        .shot
+        .as_ref()
+        .filter(|shot| shot.id == id)
+        .map(|shot| (shot.width, shot.height))
+        .ok_or_else(|| "That picture is no longer in the preview.".to_string())
+}
+
+/// The page has answered the request to save its edits. Nothing happens if it was not asked.
+pub fn flushed(app: &AppHandle, id: u64, outcome: Outcome) {
+    let saved = outcome.result.is_ok();
+    let answer = {
+        let mut preview = state();
+        if !preview.flushing || preview.shot.as_ref().is_none_or(|shot| shot.id != id) {
+            return;
+        }
+        preview.answer(outcome)
+    };
+    // Before anyone waiting goes on to show the next picture.
+    if saved {
+        hide_window(app);
+    }
+    ANSWERED.notify_all();
+    let app = app.clone();
+    thread::spawn(move || tell_if_unclaimed(&app, answer));
+}
+
+/// Waits for the page, and takes its answer. `None` if it was not asked or somebody else
+/// has passed the answer on.
+fn wait_for_answer() -> Option<Outcome> {
+    let (mut preview, waited) = ANSWERED
+        .wait_timeout_while(state(), FLUSH_TIMEOUT, |preview| preview.flushing)
+        .unwrap_or_else(PoisonError::into_inner);
+    if waited.timed_out() {
+        preview.flushing = false;
+        return Some(Outcome {
+            result: Err("the editor did not answer".into()),
+            warning: None,
+        });
+    }
+    preview.outcome.take()
+}
+
+fn failure(reason: &str) -> String {
+    format!("Your edits could not be saved: {reason}. They are still in the preview window.")
+}
+
+/// After a capture that was cancelled or failed there is no new preview to say it.
+fn tell_if_unclaimed(app: &AppHandle, answer: u64) {
+    loop {
+        while capture::active() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        thread::sleep(CLAIM_TIME);
+        if !capture::active() {
+            break;
+        }
+    }
+    let outcome = {
+        let mut preview = state();
+        if preview.answers != answer {
+            return;
+        }
+        preview.outcome.take()
+    };
+    let Some(outcome) = outcome else {
+        return;
+    };
+    match outcome.result {
+        Ok(message) => shell::notify(&outcome.warning.unwrap_or(message), false, false),
+        Err(reason) => {
+            shell::notify(&failure(&reason), true, false);
+            present(app);
+        }
+    }
+}
+
+/// Asked by the main page after a capture, before `show_preview`: how saving the edits of
+/// the picture before went, if there were any.
+#[tauri::command(async)]
+pub fn settle_edits() -> Option<String> {
+    wait_for_answer().map(|outcome| outcome.result.unwrap_or_else(|reason| failure(&reason)))
+}
+
+/// Ends the app. Unsaved edits are saved first; if that fails, the app stays.
+pub fn quit(app: &AppHandle) {
+    {
+        let mut preview = state();
+        if !preview.unsaved() {
+            drop(preview);
+            app.exit(0);
+            return;
+        }
+        preview.flush();
+    }
+    let app = app.clone();
+    // The page needs the main thread to answer.
+    thread::spawn(move || {
+        let outcome = wait_for_answer();
+        // Whoever took the answer, edits that are still here were not saved.
+        if state().unsaved() {
+            let reason = match outcome.and_then(|outcome| outcome.result.err()) {
+                Some(reason) => reason,
+                None => "the preview window says why".into(),
+            };
+            shell::notify(&failure(&reason), true, false);
+            present(&app);
+            return;
+        }
+        if let Some(warning) = outcome.and_then(|outcome| outcome.warning) {
+            shell::notify(&warning, false, false);
+            thread::sleep(QUIT_READING);
+        }
+        app.exit(0);
+    });
+}
+
 /// With the main window in front, its own preview panel is enough.
 fn wanted(setting: bool, main_in_front: bool) -> bool {
     setting && !main_in_front
@@ -301,6 +566,21 @@ pub fn show_preview(
         .get_webview_window(MAIN)
         .is_some_and(|main| is_front(&main));
     let setting = app.state::<SettingsState>().options().show_preview;
+    // Edits that could not be saved are not replaced.
+    {
+        let preview = state();
+        if preview.unsaved() {
+            // What there is to say about that one must not be lost either.
+            let mut text = format!("The new picture was saved as {path}.");
+            for notice in &notices {
+                text = format!("{text}\n{notice}");
+            }
+            preview.tell(Message::Notice { text });
+            drop(preview);
+            present(&app);
+            return Ok(true);
+        }
+    }
     if !wanted(setting, main_in_front) || app.get_webview_window(LABEL).is_none() {
         return Ok(false);
     }
@@ -321,6 +601,8 @@ pub fn show_preview(
             copied,
         });
         preview.pending = true;
+        preview.dirty = false;
+        preview.flushing = false;
         preview.send();
         id
     };
@@ -334,9 +616,11 @@ pub fn show_preview(
 
 /// The page of the preview asks to be told of each picture.
 #[tauri::command]
-pub fn preview_listen(channel: Channel<Option<Shot>>) {
+pub fn preview_listen(channel: Channel<Message>) {
     let mut preview = state();
     preview.listener = Some(channel);
+    // A page that asks has no edits.
+    preview.dirty = false;
     preview.send();
 }
 
@@ -353,6 +637,90 @@ pub fn close_preview(window: WebviewWindow, app: AppHandle) {
     if window.label() == LABEL {
         close(&app);
     }
+}
+
+/// Whether the picture has edits that are not saved.
+#[tauri::command]
+pub fn preview_dirty(window: WebviewWindow, app: AppHandle, id: u64, dirty: bool) {
+    if window.label() != LABEL {
+        return;
+    }
+    let flushing = {
+        let mut preview = state();
+        if preview.shot.as_ref().is_none_or(|shot| shot.id != id) {
+            return;
+        }
+        preview.dirty = dirty;
+        preview.flushing
+    };
+    // Asked to save, and there is nothing to save.
+    if flushing && !dirty {
+        state().release();
+        ANSWERED.notify_all();
+        hide_window(&app);
+    }
+}
+
+/// The page was asked to save and could not.
+#[tauri::command]
+pub fn preview_flush_failed(window: WebviewWindow, app: AppHandle, id: u64, reason: String) {
+    if window.label() == LABEL {
+        flushed(
+            &app,
+            id,
+            Outcome {
+                result: Err(reason),
+                warning: None,
+            },
+        );
+    }
+}
+
+/// Makes room for the tools. The window is never made smaller.
+#[tauri::command]
+pub fn preview_edit(window: WebviewWindow) {
+    if window.label() != LABEL || window.is_maximized().unwrap_or(false) {
+        return;
+    }
+    let (Ok(Some(monitor)), Ok(inner), Ok(outer)) = (
+        // Where the window is now, which the user may have chosen.
+        window.current_monitor(),
+        window.inner_size(),
+        window.outer_size(),
+    ) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let frame = (
+        outer.width.saturating_sub(inner.width),
+        outer.height.saturating_sub(inner.height),
+    );
+    let grown = |now: u32, wanted: f64, room: u32| {
+        let wanted = (wanted * monitor.scale_factor()).min(f64::from(room) * 0.95);
+        now.max(wanted.round() as u32)
+    };
+    // Also room for the picture at its own pixels beside the scrollbar, and for the tools
+    // without shrinking it, as far as the limits of the preview go.
+    let picture = state().shot.as_ref().map_or(0, |shot| shot.width);
+    let beside = f64::from(picture) / monitor.scale_factor() + AROUND.0 + SCROLLBAR;
+    let above = f64::from(inner.height) / monitor.scale_factor() + TOOLS_HEIGHT;
+    let width = grown(
+        inner.width,
+        beside.clamp(EDITING.0, LARGEST.0),
+        area.size.width - frame.0,
+    );
+    let height = grown(
+        inner.height,
+        above.clamp(EDITING.1, LARGEST.1),
+        area.size.height - frame.1,
+    );
+    if (width, height) == (inner.width, inner.height) {
+        return;
+    }
+    let _ = window.set_size(PhysicalSize::new(width, height));
+    let left = area.position.x + (area.size.width.saturating_sub(width + frame.0) / 2) as i32;
+    let top = area.position.y + (area.size.height.saturating_sub(height + frame.1) / 2) as i32;
+    let _ = window.set_position(PhysicalPosition::new(left, top));
 }
 
 /// Opens Explorer with the file selected.
@@ -387,6 +755,54 @@ mod tests {
         assert!(!wanted(true, true));
         assert!(!wanted(false, false));
         assert!(!wanted(false, true));
+    }
+
+    fn editing() -> Preview {
+        Preview {
+            listener: None,
+            dirty: true,
+            flushing: false,
+            outcome: None,
+            answers: 0,
+            shot: Some(Shot {
+                id: 1,
+                path: "a.png".into(),
+                width: 10,
+                height: 10,
+                notices: Vec::new(),
+                copied: false,
+            }),
+            pending: false,
+            last_id: 1,
+        }
+    }
+
+    #[test]
+    fn edits_that_were_saved_are_let_go_of() {
+        let mut preview = editing();
+        assert!(preview.unsaved());
+        preview.flush();
+        assert!(preview.flushing && preview.unsaved());
+        preview.answer(Outcome {
+            result: Ok("saved".into()),
+            warning: None,
+        });
+        assert!(preview.shot.is_none() && !preview.unsaved() && !preview.flushing);
+    }
+
+    #[test]
+    fn edits_that_could_not_be_saved_stay() {
+        let mut preview = editing();
+        preview.flush();
+        preview.answer(Outcome {
+            result: Err("disk full".into()),
+            warning: None,
+        });
+        assert!(preview.unsaved() && !preview.flushing);
+        assert!(failure("disk full").contains("disk full"));
+        // And it is asked again the next time.
+        preview.flush();
+        assert!(preview.flushing && preview.outcome.is_none());
     }
 
     #[test]
