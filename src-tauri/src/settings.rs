@@ -134,7 +134,7 @@ impl Folder {
         }
     }
 
-    fn default_dir(self, app: &AppHandle) -> Result<PathBuf, String> {
+    pub(crate) fn default_dir(self, app: &AppHandle) -> Result<PathBuf, String> {
         match self {
             Self::Pictures => captures_dir(app),
             Self::Recordings => default_recordings_dir(app),

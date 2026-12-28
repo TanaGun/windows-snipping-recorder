@@ -79,6 +79,7 @@ const NOTICE_GONE: Duration = Duration::from_millis(3900);
 pub enum Request {
     Open,
     Settings,
+    History,
     Act(Action),
     Quit,
     /// Windows is about to end the session; the answer must not come before all is saved.
@@ -487,7 +488,7 @@ fn ask(request: Request) {
     }
 }
 
-const MENU: [(&str, Option<Request>); 10] = [
+const MENU: [(&str, Option<Request>); 11] = [
     ("Open SnipRecord", Some(Request::Open)),
     ("", None),
     ("Region", Some(Request::Act(Action::Region))),
@@ -496,6 +497,7 @@ const MENU: [(&str, Option<Request>); 10] = [
     ("Scrolling", Some(Request::Act(Action::Scrolling))),
     ("Start recording", Some(Request::Act(Action::Recording))),
     ("", None),
+    ("History", Some(Request::History)),
     ("Settings", Some(Request::Settings)),
     ("Quit", Some(Request::Quit)),
 ];

@@ -52,7 +52,7 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 
 | ID | Criterion | Status |
 |---|---|---|
-| D-01 | Capture history. | ⬜ |
+| D-01 | A history page lists the pictures and videos of the save folders, newest first; it opens, copies, plays, shows and deletes them (to the Recycle Bin only, after a question). | 🚧 (one PC with synthetic input, test folders and 2,000 files; refusal to delete tried on a network share, "too large for the Recycle Bin" by unit test only; waiting actions forced with an oplock held by a test program, not seen with a real player; not used by hand, no screen reader, no cloud or removable drive) |
 | D-02 | Settings. | ✅ (save folders, shortcuts, file names and switches; kept across restarts and a damaged file tested; a folder picked by hand in the Windows dialog not tested; the save folders are at the top of the page, seen without scrolling at 960x600 and 1280x750, and **Change folder** in the main window leads there, checked with synthetic input) |
 | D-03 | Global hotkeys and a tray icon. | 🚧 (tested with synthetic key presses and messages on one PC and one shortcut by hand on a laptop, where the red badge was clearly visible; the tray menu by hand not checked; plain Print Screen not seen working) |
 | D-04 | Optional start with Windows, in the tray, with the microphone off. | 🚧 (Run entry and `--tray` start tested; no sign-out and sign-in) |

@@ -2,10 +2,12 @@ pub mod audio;
 mod capture;
 mod editing;
 mod fonts;
+mod history;
 mod menu;
 mod names;
 mod preview;
 mod recording;
+mod recycle;
 mod region;
 mod scroll;
 mod settings;
@@ -103,6 +105,10 @@ fn handle_request(app: &AppHandle, request: shell::Request) {
     let settings = app.state::<settings::SettingsState>();
     match request {
         shell::Request::Open => open(),
+        shell::Request::History => {
+            open();
+            settings.request("history", 0);
+        }
         shell::Request::Settings => {
             open();
             settings.request("settings", 0);
@@ -163,6 +169,7 @@ pub fn run() {
     tauri::Builder::default()
         .manage(region::RegionState::default())
         .manage(capture::SavedPictures::default())
+        .manage(history::History::default())
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == MAIN {
@@ -239,6 +246,15 @@ pub fn run() {
             editing::save_picture_as,
             editing::copy_edited,
             fonts::list_fonts,
+            history::history_list,
+            history::history_close,
+            history::history_thumbnail,
+            history::history_open,
+            history::history_copy,
+            history::history_reveal,
+            history::history_play,
+            history::history_delete,
+            history::history_cancel_delete,
             show_recording_state,
             window_minimised,
             announce

@@ -192,6 +192,19 @@ fn busy(unprompted: bool) -> RecordingState {
 
 static STATE: Mutex<RecordingState> = Mutex::new(RecordingState::Idle);
 static SETTLED: Condvar = Condvar::new();
+/// The file the running recording is making, also while it starts and is saved.
+static IN_PROGRESS: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+fn note_in_progress(path: Option<PathBuf>) {
+    *IN_PROGRESS.lock().unwrap_or_else(PoisonError::into_inner) = path;
+}
+
+pub(crate) fn in_progress_path() -> Option<PathBuf> {
+    IN_PROGRESS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
 
 fn lock_state() -> MutexGuard<'static, RecordingState> {
     STATE.lock().unwrap_or_else(PoisonError::into_inner)
@@ -200,7 +213,10 @@ fn lock_state() -> MutexGuard<'static, RecordingState> {
 fn set_state(state: RecordingState) {
     match &state {
         RecordingState::Active(recording) => recording.show(),
-        RecordingState::Idle | RecordingState::Ended(_) => shell::set_recording(None),
+        RecordingState::Idle | RecordingState::Ended(_) => {
+            note_in_progress(None);
+            shell::set_recording(None);
+        }
         RecordingState::Busy { .. } => {}
     }
     *lock_state() = state;
@@ -724,6 +740,7 @@ fn spawn_recording(
     let options = app.state::<SettingsState>().options();
     let stem = options.name_format.stem(Kind::Recording, Time::now(), &id);
     let path = names::unused_recording(&recordings, &stem);
+    note_in_progress(Some(path.clone()));
     let log = cache.join("ffmpeg-recording.log");
     let kinds: Vec<SourceKind> = [
         (system_audio, SourceKind::System),

@@ -2,11 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import {
-  AppWindow, Check, ChevronDown, CircleDot, Copy, Image, Mic, Monitor, MoveVertical, OctagonX, Scissors, ShieldCheck,
+  AppWindow, Check, ChevronDown, CircleDot, Copy, History, Image, Mic, Monitor, MoveVertical, OctagonX, Scissors, ShieldCheck,
   Settings as Gear, StopCircle, Timer, TriangleAlert, Video, X
 } from 'lucide-react'
 import { CaptureMenu } from './components/CaptureMenu'
 import { CapturePreview } from './components/CapturePreview'
+import { HistoryPage } from './components/HistoryPage'
 import { RegionOverlay } from './components/RegionOverlay'
 import { printScreenSetting, SettingsPage, type Folder, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
@@ -20,7 +21,7 @@ type NativeRecording = { path: string; warnings: string[] }
 type RecordingPhase = 'idle' | 'starting' | 'recording' | 'saving'
 type RecordingStatus = { running: boolean; paused: boolean; seconds: number }
 /** Asked by a shortcut, the capture menu or the tray. */
-type ShortcutPressed = { action: ShortcutAction | 'settings'; handle: number }
+type ShortcutPressed = { action: ShortcutAction | 'settings' | 'history'; handle: number }
 
 // Only system audio is remembered: the microphone is always off when the app starts.
 const systemAudioKey = 'sniprecord.systemAudio'
@@ -69,6 +70,7 @@ function App() {
   const [showWindowPicker, setShowWindowPicker] = useState(false)
   const [captureNotices, setCaptureNotices] = useState<string[]>([])
   const [showSettings, setShowSettings] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const [settingsFocus, setSettingsFocus] = useState<Folder | null>(null)
   const [recorded, setRecorded] = useState('')
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -167,6 +169,7 @@ function App() {
     const all = result.notice ? [result.notice, ...notices] : [...notices]
     setCaptureNotices([...all])
     setShowSettings(false)
+    setShowHistory(false)
     const saved = `Saved ${result.width} × ${result.height} PNG locally${result.copied ? ' and copied it' : ''}`
     setToast(saved)
     // Edits of the picture before are saved first, and the new preview says so.
@@ -225,13 +228,25 @@ function App() {
     setShowDelays(false)
     setSettingsFocus(folder)
     setShowSettings(open)
+    if (open) setShowHistory(false)
     if (open && isTauri()) void invoke<Settings>('get_settings').then(setSettings)
+  }
+
+  const openHistory = (open: boolean) => {
+    setShowDelays(false)
+    setShowHistory(open)
+    if (open) setShowSettings(false)
   }
 
   // A shortcut, the capture menu and the tray do what the buttons do. The guards are the same
   // references the buttons use.
   const onShortcut = ({ action, handle }: ShortcutPressed) => {
     if (action === 'settings') { setShowWindowPicker(false); openSettings(true); return }
+    if (action === 'history') {
+      // The folder dialog belongs to the settings page, which stays for it.
+      if (!folderDialogOpen.current) { setShowWindowPicker(false); openHistory(true) }
+      return
+    }
     if (capturePending.current || recordingPending.current) return
     // The folder dialog blocks the buttons; only stopping or starting a recording stays possible.
     if (folderDialogOpen.current && action !== 'recording') return
@@ -301,11 +316,15 @@ function App() {
       <div className="brand"><span className="brand-mark"><Scissors size={21}/></span><span>Snip<span>Record</span></span></div>
       <div className="header-end">
         <div className="privacy-card"><ShieldCheck size={18}/><div><b>Local only</b><small>Nothing leaves this PC</small></div></div>
+        <button className="history-button" aria-label="History" title="History" aria-pressed={showHistory} disabled={!settings} onClick={() => openHistory(!showHistory)}><History size={18}/></button>
         <button className="gear-button" aria-label="Settings" title="Settings" aria-pressed={showSettings} disabled={!settings} onClick={() => openSettings(!showSettings)}><Gear size={18}/></button>
       </div>
     </header>
 
-    {showSettings && settings ? <div className="settings-page">
+    {showHistory ? <div className="history-page">
+      <HistoryPage changes={recorded} onBack={() => setShowHistory(false)}/>
+      {notices}
+    </div> : showSettings && settings ? <div className="settings-page">
       <SettingsPage settings={settings} onChange={setSettings} onError={settingsError} dialogOpen={folderDialogOpen} onBack={() => setShowSettings(false)} focus={settingsFocus}/>
       {notices}
     </div> : <>
