@@ -14,7 +14,7 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-04 | A delay can be set before a capture. | ✅ |
 | C-05 | The latest capture is previewed and can be copied to the clipboard. | ✅ |
 | C-06 | The user can choose which monitor to capture. | ⬜ |
-| C-07 | A capture can be annotated. | ⬜ |
+| C-07 | A capture can be annotated: crop, pen, highlighter, arrow, rectangle, text and hide, with undo and redo, at the picture's own resolution. | 🚧 (in the preview window only; saved pixels checked for every tool on one PC with synthetic input; IME simulated; 150% emulated or forced in the WebView; not used by hand) |
 | C-08 | Protected content yields an explicit error. | ⬜ (not detected; it can come out black) |
 | C-09 | Scrolling capture saves content longer than the screen as one PNG, with every row once and in order. | 🚧 (Chrome only: local test pages; five public pages at 100% and 150% browser scale reach the end or the height limit; at 150% also Blognone complete, Pantip, Sanook, Thai Wikipedia and JIB partly, where content changes, and Thai PBS not past its pop-up; reflowing pages can gain or lose pixels; other programs untested; vertical, primary display, from the current position) |
 | C-10 | Sticky headers and footers appear once. | 🚧 (unit tests, one local test page and public pages; sticky side columns can repeat) |
@@ -24,6 +24,10 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | C-14 | A picture is copied to the clipboard only on request, or automatically if that is turned on (off by default); if an automatic copy fails, the picture is still saved and the user is told. | 🚧 (no copy by default, Copy, Ctrl+C, automatic copy and a stored choice tested; the over-50-million-pixel rule by unit test only; a failing clipboard not tested) |
 | C-15 | File names follow a chosen date and time format and never overwrite a file. | ✅ |
 | C-16 | After a capture a preview window offers Copy, Show in folder and Close, unless the app window is in front; it is in no picture or recording and can be turned off. | 🚧 (one PC with one display at 100%, synthetic input; 150% simulated in the WebView; not used by hand) |
+| C-17 | **Save** writes the edited picture as a new file that never replaces one; **Save as** writes where the user chooses in the Windows dialog and leaves an existing file intact if it fails; both say where, and why if they fail. | 🚧 (new, replace yes and no, cancel, a held file, a folder without write access, a chosen folder that is gone; one PC, dialog answered by window messages) |
+| C-18 | What **Hide** covered is not in the saved or copied picture, and the user is told that the original still has it. | ✅ |
+| C-19 | Unsaved edits are not lost silently: Close and Esc ask; a new capture and Quit save them first; if that fails they stay and the user is told. Lost at sign-out, shutdown or a forced end. | 🚧 (all paths on one PC with synthetic input; failures simulated in the page; sign-out not tested) |
+| C-20 | Editing works up to 30,000 px high and 50 million pixels; above that, or with a side over 32,767 px, **Edit** is disabled with the reason. | 🚧 (1000 x 30,000, 1600 x 30,000, 7000 x 7000 and 3840 x 2160 on one PC; low memory not tested) |
 
 ## B. Recording
 

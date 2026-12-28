@@ -161,11 +161,17 @@ function App() {
   }
   const showCapture = async (result: NativeCapture, notices: string[] = []) => {
     setCapture(result)
-    const all = result.notice ? [result.notice, ...notices] : notices
-    setCaptureNotices(all)
+    const all = result.notice ? [result.notice, ...notices] : [...notices]
+    setCaptureNotices([...all])
     setShowSettings(false)
     const saved = `Saved ${result.width} × ${result.height} PNG locally${result.copied ? ' and copied it' : ''}`
     setToast(saved)
+    // Edits of the picture before are saved first, and the new preview says so.
+    const edits = await invoke<string | null>('settle_edits').catch(() => null)
+    if (edits) {
+      all.push(edits)
+      setCaptureNotices([...all])
+    }
     // The preview window says it itself. Without it, a notification does.
     const previewed = await invoke<boolean>('show_preview', { path: result.path, notices: all, copied: result.copied })
       .catch(() => false)

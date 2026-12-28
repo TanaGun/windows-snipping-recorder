@@ -54,7 +54,7 @@ use windows::{
 };
 
 use crate::{
-    captures_dir, menu,
+    captures_dir, editing, menu,
     names::{self, Kind, Time},
     preview,
     scroll::{Step, Stitcher},
@@ -92,7 +92,7 @@ impl SavedPictures {
         path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
     }
 
-    fn add(&self, path: &Path) {
+    pub(crate) fn add(&self, path: &Path) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -251,6 +251,10 @@ pub(crate) struct CaptureSession {
 pub(crate) fn begin_capture(app: &AppHandle, delay_secs: u64) -> Result<CaptureSession, String> {
     validate_delay(delay_secs)?;
     let lock = CaptureLock::acquire()?;
+    // It would be in the picture, or be hidden with the preview behind it.
+    if editing::dialog_open() {
+        return Err("Close the Save as window of SnipRecord first.".into());
+    }
     // Before anything happens on screen, that the picture can be saved.
     usable_folder(app, Folder::Pictures)?;
     let main = MainWindowGuard::hide(app)?;
@@ -406,7 +410,7 @@ fn check_copy_size(width: u32, height: u32) -> Result<(), String> {
 }
 
 /// `local` keeps the picture out of the cloud clipboard, which Windows may sync.
-fn set_clipboard(
+pub(crate) fn set_clipboard(
     width: u32,
     height: u32,
     bytes: std::borrow::Cow<'_, [u8]>,
@@ -468,12 +472,21 @@ fn write_picture(
     default: impl FnOnce() -> Result<PathBuf, String>,
     name: &str,
 ) -> Result<(PathBuf, Option<String>), String> {
-    // Encoded first and written here, because `image.save` ignores an error of the last
-    // write, as from a full disk or a removed drive.
+    // Encoded first and written by `write_png`, because `image.save` ignores an error of
+    // the last write, as from a full disk or a removed drive.
     let mut png = Cursor::new(Vec::new());
     image
         .write_to(&mut png, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
+    write_png(png.get_ref(), chosen, default, name)
+}
+
+pub(crate) fn write_png(
+    png: &[u8],
+    chosen: Option<&Path>,
+    default: impl FnOnce() -> Result<PathBuf, String>,
+    name: &str,
+) -> Result<(PathBuf, Option<String>), String> {
     let write = |folder: &Path| {
         // A new file each time: a picture already there is never replaced.
         let mut attempt = 1;
@@ -485,7 +498,7 @@ fn write_picture(
                 Err(error) => return Err(error.to_string()),
             }
         };
-        match file.write_all(png.get_ref()).and_then(|()| file.sync_all()) {
+        match file.write_all(png).and_then(|()| file.sync_all()) {
             Ok(()) => Ok(path),
             Err(error) => {
                 // Never leave half a picture behind.

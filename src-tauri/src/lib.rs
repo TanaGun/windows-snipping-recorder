@@ -1,5 +1,6 @@
 pub mod audio;
 mod capture;
+mod editing;
 mod menu;
 mod names;
 mod preview;
@@ -107,7 +108,7 @@ fn handle_request(app: &AppHandle, request: shell::Request) {
         }
         // A window of SnipRecord in front stands for the window behind it.
         shell::Request::Act(action) => settings.request(action.name(), shell::handle()),
-        shell::Request::Quit => app.exit(0),
+        shell::Request::Quit => preview::quit(app),
         // On this thread, so that Windows waits.
         shell::Request::EndSession => recording::finalize_on_exit(),
     }
@@ -122,7 +123,7 @@ fn close_main(app: &AppHandle) {
     let settings = app.state::<settings::SettingsState>();
     // Without the icon there would be no way back.
     if !settings.options().keep_in_tray || !shell::has_icon() {
-        app.exit(0);
+        preview::quit(app);
         return;
     }
     // The page may have been waiting for new keys.
@@ -229,6 +230,13 @@ pub fn run() {
             preview::preview_ready,
             preview::close_preview,
             preview::reveal_capture,
+            preview::settle_edits,
+            preview::preview_dirty,
+            preview::preview_flush_failed,
+            preview::preview_edit,
+            editing::save_edited,
+            editing::save_picture_as,
+            editing::copy_edited,
             show_recording_state,
             window_minimised,
             announce
