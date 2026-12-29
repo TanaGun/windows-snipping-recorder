@@ -71,7 +71,7 @@ Legend: ✅ Met · 🚧 Partly met or not fully verified · ⬜ Not implemented
 | ID | Criterion | Status |
 |---|---|---|
 | R-01 | The app works on Windows 10 and Windows 11. | 🚧 (Windows 11 only tested) |
-| R-02 | A `v*` tag builds and publishes the installer with checksums. | ✅ (used for 0.2.0-beta.6) |
+| R-02 | A `v*` tag builds and publishes the installer with checksums. | ✅ (used for 0.2.0-beta.7) |
 | R-03 | The NSIS installer produces a working app on clean Windows 10/11. | ⬜ (not tested) |
 | R-04 | Installers are code signed. | ⬜ |
 
