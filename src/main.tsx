@@ -11,6 +11,8 @@ import { HistoryPage } from './components/HistoryPage'
 import { RegionOverlay } from './components/RegionOverlay'
 import { printScreenSetting, SettingsPage, type Folder, type Settings, type ShortcutAction } from './components/SettingsPage'
 import { formatDuration } from './formatDuration'
+import mark from '../src-tauri/icons/icon.svg'
+import './styles/theme.css'
 import './styles/app.css'
 
 type CaptureSource = 'Region' | 'Window' | 'Full screen' | 'Scrolling'
@@ -313,7 +315,7 @@ function App() {
 
   return <main className="app-shell">
     <header>
-      <div className="brand"><span className="brand-mark"><Scissors size={21}/></span><span>Snip<span>Record</span></span></div>
+      <div className="brand"><img className="brand-mark" src={mark} alt=""/><span>Snip<span>Record</span></span></div>
       <div className="header-end">
         <div className="privacy-card"><ShieldCheck size={18}/><div><b>Local only</b><small>Nothing leaves this PC</small></div></div>
         <button className="history-button" aria-label="History" title="History" aria-pressed={showHistory} disabled={!settings} onClick={() => openHistory(!showHistory)}><History size={18}/></button>

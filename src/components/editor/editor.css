@@ -1,33 +1,33 @@
 .edit-tools{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;flex:none}
 .edit-tools>div{display:flex;gap:2px}
-.edit-tools button{display:grid;place-items:center;width:28px;height:28px;padding:0;background:#242531;border:1px solid #343543;border-radius:6px;color:#c6c8d2}
-.edit-tools button:hover:enabled{border-color:#877bff}
-.edit-tools button[aria-pressed=true]{background:#35334a;border-color:#877bff;box-shadow:0 0 0 1px #877bff;color:#fff}
+.edit-tools button{display:grid;place-items:center;width:28px;height:28px;padding:0;background:var(--raised);border:1px solid var(--control);border-radius:6px;color:var(--soft)}
+.edit-tools button:hover:enabled{border-color:var(--accent);background:var(--hover)}
+.edit-tools button[aria-pressed=true]{background:var(--on);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);color:var(--text)}
 .edit-tools button:disabled{opacity:.4;cursor:default}
 .edit-tools .swatch{width:24px}
-.edit-tools .swatch span{width:14px;height:14px;border-radius:50%;border:1px solid #8b8d9c}
+.edit-tools .swatch span{width:14px;height:14px;border-radius:50%;border:1px solid var(--control)}
 .edit-tools .level{width:24px}
 .edit-tools .level span{border-radius:50%;background:currentColor}
 .edit-tools .word{font-size:11px;width:30px}
-.edit-tools output{align-self:center;width:36px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:#c6c8d2}
-.edit-tools .font{flex:1 1 70px;min-width:70px;max-width:200px;height:28px;font:inherit;font-size:12px;color:#ecedf3;background:#242531;border:1px solid #343543;border-radius:6px}
+.edit-tools output{align-self:center;width:36px;text-align:center;font-size:11px;font-variant-numeric:tabular-nums;color:var(--soft)}
+.edit-tools .font{flex:1 1 70px;min-width:70px;max-width:200px;height:28px;font:inherit;font-size:12px;color:var(--text);background:var(--raised);border:1px solid var(--control);border-radius:6px}
 /* Two rows in the smallest window. */
 @media (max-width:600px){.edit-tools{gap:4px 6px}.edit-tools>div{gap:1px}.edit-tools button{width:25px;height:26px}.edit-tools .swatch{width:21px}.edit-tools .level{width:20px}.edit-tools .word{width:27px}.edit-tools output{width:32px;font-size:10px}.edit-tools .font{height:26px;font-size:11px}}
-.edit-frame{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;background:#15161e;border:1px solid #2c2d3a;border-radius:8px}
+.edit-frame{flex:1;min-height:0;overflow-x:hidden;overflow-y:auto;scrollbar-gutter:stable;display:flex;flex-direction:column;background:var(--well);border:1px solid var(--control);border-radius:8px}
 .edit-frame.zoomed{overflow:auto}
-.edit-sheet{position:relative;flex:none;margin:auto;overflow:clip;touch-action:none;user-select:none}
+.edit-sheet{position:relative;flex:none;margin:auto;overflow:clip;outline:1px solid var(--control);touch-action:none;user-select:none}
 .edit-sheet.drawing{cursor:crosshair}
 .edit-sheet.typing{cursor:text}
 .edit-sheet canvas{position:absolute;display:block}
-.edit-sheet textarea{position:absolute;margin:0;padding:0;border:0;outline:1px dashed #978cff;background:transparent;resize:none;overflow:hidden;white-space:pre}
-.shot-notice.done{background:#1c3329;color:#c9f2de;border-color:#3f9b72}
+.edit-sheet textarea{position:absolute;margin:0;padding:0;border:0;outline:1px dashed var(--mark-dark);box-shadow:0 0 0 1px var(--white);background:transparent;resize:none;overflow:hidden;white-space:pre}
+.shot-notice.done{background:var(--green-bg);color:var(--green-text);border-color:var(--green)}
 .capture-preview .shot-notice{max-height:9em}
 .shot-notice>span{flex:1}
 .shot-notice>button{flex:none;display:flex;padding:0;background:transparent}
-.ask{position:fixed;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:rgba(5,6,10,.7)}
-.ask>div{width:min(360px,100%);padding:16px;background:#1d1e29;border:1px solid #877bff;border-radius:12px;box-shadow:0 18px 50px #000b}
+.ask{position:fixed;inset:0;z-index:5;display:grid;place-items:center;padding:16px;background:var(--scrim)}
+.ask>div{width:min(360px,100%);padding:16px;background:var(--panel);border:1px solid var(--control);border-radius:12px;box-shadow:0 18px 50px var(--shade)}
 .ask h2{font-size:14px}
-.ask p{font-size:12px;color:#c6c8d2;margin:8px 0 14px;line-height:1.45}
+.ask p{font-size:12px;color:var(--soft);margin:8px 0 14px;line-height:1.45}
 .ask div div{display:flex;justify-content:flex-end;gap:8px}
 .capture-preview .shot-bar{flex-wrap:wrap;justify-content:flex-end}
 .capture-preview .shot-info{min-width:105px}

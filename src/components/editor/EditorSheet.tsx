@@ -49,6 +49,9 @@ type Drag = { pointer: number; start: Point; x: number; y: number } & (
 const reach = 5
 const grip = 9
 
+/** A colour of styles/theme.css, for what is painted on the screen only. */
+const theme = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+
 let ids = 0
 export const newId = () => ++ids
 
@@ -121,14 +124,17 @@ export function EditorSheet({ ref, picture, ops, tool, color, level, family, sel
     paint(context, picture, area, shown())
     if (active?.kind === 'draw' && active.op.tool === 'crop') {
       const { box: keep } = active.op
-      context.fillStyle = 'rgba(8,9,15,.55)'
+      context.fillStyle = theme('--cut')
       context.beginPath()
       context.rect(crop.x, crop.y, crop.width, crop.height)
       context.rect(keep.x, keep.y, keep.width, keep.height)
       context.fill('evenodd')
-      context.strokeStyle = '#978cff'
-      context.lineWidth = 2 / scale
-      context.strokeRect(keep.x, keep.y, keep.width, keep.height)
+      // Dark and light, so that the edge shows on any picture.
+      for (const [width, colour] of [[4, theme('--mark-dark')], [2, theme('--white')]] as const) {
+        context.strokeStyle = colour
+        context.lineWidth = width / scale
+        context.strokeRect(keep.x, keep.y, keep.width, keep.height)
+      }
     }
     // Marks of the selection, on the screen only.
     const marked = active?.kind === 'edit' ? active.op : !text ? selected : undefined
@@ -136,15 +142,16 @@ export function EditorSheet({ ref, picture, ops, tool, color, level, family, sel
       const around = bounds(context, marked)
       const unit = 1 / scale
       context.lineWidth = unit * 2
-      const strokes: [number[], string][] = [[[], '#fff'], [[5 * unit, 4 * unit], '#5b4cff']]
+      // Light and dark dashes, so that they show on any picture.
+      const strokes: [number[], string][] = [[[], theme('--white')], [[5 * unit, 4 * unit], theme('--mark-dark')]]
       for (const [dash, stroke] of strokes) {
         context.setLineDash(dash)
         context.strokeStyle = stroke
         context.strokeRect(around.x - 2 * unit, around.y - 2 * unit, around.width + 4 * unit, around.height + 4 * unit)
       }
       context.setLineDash([])
-      context.fillStyle = '#fff'
-      context.strokeStyle = '#5b4cff'
+      context.fillStyle = theme('--white')
+      context.strokeStyle = theme('--mark-dark')
       for (const handle of handles(marked)) {
         context.fillRect(handle.x - grip * unit / 2, handle.y - grip * unit / 2, grip * unit, grip * unit)
         context.strokeRect(handle.x - grip * unit / 2, handle.y - grip * unit / 2, grip * unit, grip * unit)

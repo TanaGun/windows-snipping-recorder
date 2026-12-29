@@ -59,7 +59,7 @@ export function CaptureMenu() {
       return <button key={label} ref={(button) => { buttons.current[index] = button }} role="menuitem"
         className={`${selected === index ? 'selected' : ''} ${stop ? 'stop' : ''}`}
         onMouseEnter={() => { setSelected(index); buttons.current[index]?.focus() }} onClick={() => choose(action)}>
-        <Icon size={22}/><span>{stop ? 'Stop' : label}</span>{action && <kbd>{index + 1}</kbd>}
+        <Icon size={19}/><span>{stop ? 'Stop' : label}</span>{action && <kbd>{index + 1}</kbd>}
       </button>
     })}
   </div>

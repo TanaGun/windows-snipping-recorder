@@ -8,8 +8,8 @@ use std::sync::{
 
 use serde::Serialize;
 use tauri::{
-    ipc::Channel, AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    ipc::Channel, AppHandle, LogicalSize, Manager, PhysicalPosition, Theme, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -25,7 +25,7 @@ use crate::{
 };
 
 pub const LABEL: &str = "capture-menu";
-const SIZE: (f64, f64) = (560.0, 84.0);
+const SIZE: (f64, f64) = (470.0, 70.0);
 const TOP: f64 = 12.0;
 
 /// The window that was in front when the menu was opened.
@@ -51,6 +51,8 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
         .shadow(false)
         .visible(false)
         .focused(false)
+        .theme(Some(Theme::Light))
+        .background_color(crate::PANEL)
         .build()
         .map_err(|error| error.to_string())?;
     capture::disable_transitions(&window);

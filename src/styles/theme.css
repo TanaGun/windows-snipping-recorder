@@ -1,0 +1,54 @@
+/* The colours of SnipRecord, all of them. Change the tone here; tests/theme.test.ts checks that
+   text and controls stay easy to see. The colours that are drawn into pictures are not here:
+   they are in components/editor/paint.ts. */
+:root {
+  color-scheme: light;
+
+  /* Surfaces, from the back to the front. */
+  --bg: #f3f4f5;
+  --well: #eaecee;
+  --panel: #ffffff;
+  --raised: #f7f8f9;
+  --hover: #eceef0;
+  --on: #d5d8dc; /* what is chosen or pressed */
+
+  --line: #d0d3d8; /* around panels; not the only mark of a control */
+  --control: #7b8087; /* the edge of a control */
+
+  --text: #1f2124;
+  --soft: #3d4147;
+  --muted: #565b62;
+
+  --accent: #3a3d42; /* the main button, a pressed control */
+  --ink: #ffffff; /* on --accent */
+  --focus: #1f2124;
+
+  /* Red: recording, stop, errors and delete. */
+  --red: #c22f3b;
+  --red-strong: #9c1b26;
+  --red-text: #ad1f2b;
+  --red-ink: #ffffff;
+  --red-bg: #fdecee;
+  --red-soft: #8c1822;
+  /* Amber: warnings. */
+  --amber: #a86f0c;
+  --amber-bg: #fff4db;
+  --amber-text: #664400;
+  /* Green: saved, or local. */
+  --green: #1f7a52;
+  --green-mark: #1f7a52;
+  --green-bg: #e6f5ed;
+  --green-text: #17603f;
+
+  /* Over pictures and the screen, which can have any colour: these do not follow the tone. */
+  --white: #fff;
+  --black: #000;
+  --mark-dark: #111214; /* with --white, the marks of a selection */
+  --shade: #00000022;
+  --badge: #000b;
+  --scrim: #1f212466;
+  --dim: #0000004d;
+  --cut: #0000008c; /* what a crop or a region leaves out */
+}
+
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
