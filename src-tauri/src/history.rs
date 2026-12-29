@@ -12,7 +12,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::c_void,
     fs,
-    io::Cursor,
+    io::{self, BufReader, Cursor, Read, Seek, SeekFrom},
     os::windows::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{
@@ -23,14 +23,15 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-use image::{ImageFormat, RgbaImage};
+use image::{DynamicImage, ImageFormat, ImageReader, RgbaImage};
 use serde::Serialize;
 use tauri::{
     async_runtime::spawn_blocking, ipc::Response, AppHandle, Manager, State, WebviewWindow,
 };
 use windows::{
-    core::{HSTRING, PCWSTR},
+    core::{GUID, HSTRING, PCWSTR},
     Win32::{
+        Foundation::PROPERTYKEY,
         Graphics::Gdi::{
             GetDC, GetDIBits, ReleaseDC, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
         },
@@ -40,8 +41,8 @@ use windows::{
         },
         UI::{
             Shell::{
-                IShellItem, IThumbnailCache, LocalThumbnailCache, SHCreateItemFromParsingName,
-                ShellExecuteW, WTSAT_ARGB, WTS_EXTRACTDONOTCACHE,
+                IShellItem, IShellItem2, IThumbnailCache, LocalThumbnailCache,
+                SHCreateItemFromParsingName, ShellExecuteW, WTSAT_ARGB, WTS_EXTRACTDONOTCACHE,
             },
             WindowsAndMessaging::SW_SHOWNORMAL,
         },
@@ -56,6 +57,10 @@ use crate::{
 
 /// The longer side of a thumbnail, in pixels.
 const THUMBNAIL: u32 = 256;
+/// The longest side of a large picture that is made, in pixels.
+const LARGEST_VIEW: u32 = 8192;
+/// Said of a large picture that was not finished, because another one was asked for.
+const SUPERSEDED: &str = "superseded";
 /// Of a file that is only in the cloud: reading it would download it.
 const ONLINE_ONLY: u32 = 0x0000_1000 | 0x0004_0000 | 0x0040_0000;
 
@@ -128,6 +133,8 @@ pub struct History {
     /// Count up with each Open and Copy, so that a late one does not undo a newer one.
     opens: AtomicU64,
     copies: AtomicU64,
+    /// Counts up with each large picture, so that the work on an older one stops.
+    views: AtomicU64,
 }
 
 impl History {
@@ -425,11 +432,12 @@ fn list(app: &AppHandle) -> Listing {
 /// The page is gone.
 #[tauri::command]
 pub fn history_close(history: State<'_, History>) {
+    history.views.fetch_add(1, Ordering::SeqCst);
     history.lock().forget();
 }
 
 /// The thumbnail Windows makes, without keeping it in the thumbnail cache of Windows.
-fn shell_thumbnail(path: &Path) -> Result<RgbaImage, String> {
+fn shell_thumbnail(path: &Path, longest: u32) -> Result<RgbaImage, String> {
     let fail = |error: windows::core::Error| format!("no thumbnail: {error}");
     // SAFETY: called with COM set up; the bitmap belongs to `shared`, which outlives its
     // use, and the pixel buffer has the size the header describes.
@@ -442,7 +450,7 @@ fn shell_thumbnail(path: &Path) -> Result<RgbaImage, String> {
         cache
             .GetThumbnail(
                 &item,
-                THUMBNAIL,
+                longest,
                 WTS_EXTRACTDONOTCACHE,
                 Some(&mut shared),
                 None,
@@ -527,7 +535,7 @@ fn thumbnail(path: PathBuf) -> Result<Response, String> {
     if attributes & ONLINE_ONLY != 0 {
         return Err("The file is not on this PC.".into());
     }
-    let image = on_shell_thread(move || shell_thumbnail(&path))?;
+    let image = on_shell_thread(move || shell_thumbnail(&path, THUMBNAIL))?;
     let mut png = Cursor::new(Vec::new());
     image
         .write_to(&mut png, ImageFormat::Png)
@@ -535,14 +543,150 @@ fn thumbnail(path: PathBuf) -> Result<Response, String> {
     Ok(Response::new(png.into_inner()))
 }
 
+/// A file that stops being read when its picture is not wanted any more.
+struct Wanted<R, F>(R, F);
+
+impl<R: Read, F: Fn() -> bool> Read for Wanted<R, F> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if (self.1)() {
+            self.0.read(buffer)
+        } else {
+            Err(io::Error::other(SUPERSEDED))
+        }
+    }
+}
+
+impl<R: Seek, F> Seek for Wanted<R, F> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}
+
+/// `image` made smaller to fit in `room`, with its proportions. Never larger.
+fn fitted(image: DynamicImage, room: (u32, u32)) -> DynamicImage {
+    if image.width() <= room.0 && image.height() <= room.1 {
+        image
+    } else {
+        image.thumbnail(room.0, room.1)
+    }
+}
+
+/// The picture of a PNG to fit in `room`, and the size of the picture in the file.
+fn large_picture(
+    path: &Path,
+    room: (u32, u32),
+    wanted: impl Fn() -> bool,
+) -> Result<(DynamicImage, (u32, u32)), String> {
+    let file = fs::File::open(path).map_err(|error| format!("It cannot be read: {error}"))?;
+    let reader = BufReader::new(Wanted(file, &wanted));
+    // With the limit of memory that `image` sets, which pictures of the app stay within.
+    let image = ImageReader::with_format(reader, ImageFormat::Png)
+        .decode()
+        .map_err(|error| {
+            if !wanted() {
+                SUPERSEDED.to_string()
+            } else if matches!(error, image::ImageError::Limits(_)) {
+                "This picture is too large to be shown here.".to_string()
+            } else {
+                format!("This picture is damaged and cannot be shown: {error}")
+            }
+        })?;
+    let size = (image.width(), image.height());
+    if !wanted() {
+        return Err(SUPERSEDED.into());
+    }
+    Ok((fitted(image, room), size))
+}
+
+/// The width and height of the pictures of a video, or zeros if Windows does not say.
+fn video_size(path: &Path) -> (u32, u32) {
+    const VIDEO: GUID = GUID::from_u128(0x64440491_4c8b_11d1_8b70_080036b11a03);
+    let read = || -> windows::core::Result<(u32, u32)> {
+        // SAFETY: called with COM set up, and the keys outlive the calls.
+        unsafe {
+            let item: IShellItem2 =
+                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+            let value = |pid| item.GetUInt32(&PROPERTYKEY { fmtid: VIDEO, pid });
+            Ok((value(3)?, value(4)?))
+        }
+    };
+    read().unwrap_or_default()
+}
+
+/// The size of the file in pixels as eight bytes, then a PNG that fits in `room`.
+fn view(
+    path: PathBuf,
+    kind: Kind,
+    room: (u32, u32),
+    wanted: impl Fn() -> bool,
+) -> Result<Vec<u8>, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let attributes = fs::symlink_metadata(&path)
+        .map_err(|_| format!("{name} is no longer there."))?
+        .file_attributes();
+    if attributes & ONLINE_ONLY != 0 {
+        return Err(
+            "This file is only in the cloud, not on this PC, so it is not shown here.".into(),
+        );
+    }
+    let (image, (width, height)) = match kind {
+        Kind::Picture => large_picture(&path, room, &wanted)?,
+        Kind::Video => {
+            let longest = room.0.max(room.1).clamp(THUMBNAIL, 2560);
+            let (still, size) =
+                on_shell_thread(move || Ok((shell_thumbnail(&path, longest), video_size(&path))))?;
+            let still = still.map_err(|_| {
+                "Windows has no picture of this video. It may be damaged.".to_string()
+            })?;
+            (fitted(still.into(), room), size)
+        }
+    };
+    let mut answer = Cursor::new(Vec::new());
+    answer.get_mut().extend(width.to_le_bytes());
+    answer.get_mut().extend(height.to_le_bytes());
+    answer.set_position(8);
+    image
+        .write_to(&mut answer, ImageFormat::Png)
+        .map_err(|error| error.to_string())?;
+    Ok(answer.into_inner())
+}
+
+/// The large picture of the file, for a pane of `width` by `height` screen pixels.
 #[tauri::command]
-pub async fn history_open(window: WebviewWindow, app: AppHandle, id: u64) -> Result<(), String> {
+pub async fn history_view(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: u64,
+    width: u32,
+    height: u32,
+) -> Result<Response, String> {
+    let ticket = app.state::<History>().views.fetch_add(1, Ordering::SeqCst) + 1;
+    apart(move || {
+        let wanted = || app.state::<History>().views.load(Ordering::SeqCst) == ticket;
+        let (path, kind) = listed(&window, &app, id)?;
+        if !wanted() {
+            return Err(SUPERSEDED.into());
+        }
+        let room = (width.clamp(1, LARGEST_VIEW), height.clamp(1, LARGEST_VIEW));
+        view(path, kind, room, wanted).map(Response::new)
+    })
+    .await
+}
+
+/// Shows the picture in the preview window, with `edit` with the editor open.
+#[tauri::command]
+pub async fn history_open(
+    window: WebviewWindow,
+    app: AppHandle,
+    id: u64,
+    edit: Option<bool>,
+) -> Result<(), String> {
     let ticket = app.state::<History>().opens.fetch_add(1, Ordering::SeqCst) + 1;
     let captures = preview::captures_shown();
     apart(move || {
         let path = picture(&window, &app, id)?;
         // A late one does not replace what was asked to be opened, or captured, since.
-        preview::open_saved(&app, &path, || {
+        preview::open_saved(&app, &path, edit.unwrap_or(false), || {
             app.state::<History>().opens.load(Ordering::SeqCst) == ticket
                 && preview::captures_shown() == captures
         })
@@ -775,6 +919,33 @@ mod tests {
         }
         // No folder is allowed any more, as after another one was chosen.
         assert!(check(&good, Kind::Picture, &[], None).is_err());
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_large_picture_fits_the_pane_and_is_never_made_larger() {
+        let folder = scratch("view");
+        let path = folder.join("tall.png");
+        RgbaImage::from_pixel(40, 3000, image::Rgba([1, 2, 3, 255]))
+            .save(&path)
+            .unwrap();
+        let answer = view(path.clone(), Kind::Picture, (500, 300), || true).unwrap();
+        assert_eq!(answer[..4], 40u32.to_le_bytes());
+        assert_eq!(answer[4..8], 3000u32.to_le_bytes());
+        let shown = image::load_from_memory(&answer[8..]).unwrap();
+        assert_eq!((shown.width(), shown.height()), (4, 300));
+        let (whole, _) = large_picture(&path, (500, 4000), || true).unwrap();
+        assert_eq!((whole.width(), whole.height()), (40, 3000));
+        assert_eq!(
+            view(path.clone(), Kind::Picture, (500, 300), || false),
+            Err(SUPERSEDED.to_string())
+        );
+        fs::write(&path, b"not a picture").unwrap();
+        let damaged = view(path.clone(), Kind::Picture, (500, 300), || true).unwrap_err();
+        assert!(damaged.contains("damaged"), "{damaged}");
+        fs::remove_file(&path).unwrap();
+        let gone = view(path, Kind::Picture, (500, 300), || true).unwrap_err();
+        assert!(gone.contains("no longer there"), "{gone}");
         fs::remove_dir_all(folder).unwrap();
     }
 

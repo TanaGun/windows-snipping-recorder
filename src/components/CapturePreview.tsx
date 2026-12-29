@@ -5,10 +5,11 @@ import { EditorSheet, type SheetHandle } from './editor/EditorSheet'
 import * as steps from './editor/history'
 import { cropOf, colors, highlightWidths, textSizes, widths, type Op, type Shape, type Tool } from './editor/paint'
 import { render } from './editor/render'
+import { drawableFonts } from './editor/fonts'
 import { Toolbar, type FontFamily } from './editor/Toolbar'
 import './editor/editor.css'
 
-type Shot = { id: number; path: string; width: number; height: number; notices: string[]; copied: boolean }
+type Shot = { id: number; path: string; width: number; height: number; notices: string[]; copied: boolean; edit: boolean }
 /** What Rust says. */
 type Message =
   | { kind: 'shot'; shot: Shot | null }
@@ -150,7 +151,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
   }
 
   // The window appears once the picture is there, or cannot be.
-  const ready = () => void invoke('preview_ready', { id: shot.id })
+  const ready = () => invoke('preview_ready', { id: shot.id })
   const close = () => void invoke('close_preview')
   /** Ends what is in progress, then closes or asks. */
   const leave = () => {
@@ -170,7 +171,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
       if (picture.width !== shot.width || picture.height !== shot.height) throw new Error('the file has changed')
       await invoke('preview_edit')
       // Without the list there is still the default font.
-      setFamilies(await invoke<FontFamily[]>('list_fonts').catch(() => []))
+      setFamilies(drawableFonts(await invoke<FontFamily[]>('list_fonts').catch(() => [])))
       setBase(picture)
     } catch (error) {
       setError(`The picture cannot be edited: ${String(error)}`)
@@ -362,7 +363,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
         onPending={(value) => { pending.current = value; setVersion((version) => version + 1); report() }}/>
     </> : <div className="shot-frame">
       {/* One picture pixel to one screen pixel at most, so a small picture is not enlarged. */}
-      <img src={convertFileSrc(shot.path)} alt="Captured screen" style={{ maxWidth: `min(100%, ${shot.width / window.devicePixelRatio}px)` }} onLoad={ready} onError={() => { setError('The picture cannot be shown.'); ready() }}/>
+      <img src={convertFileSrc(shot.path)} alt="Captured screen" style={{ maxWidth: `min(100%, ${shot.width / window.devicePixelRatio}px)` }} onLoad={async () => { await ready(); if (shot.edit) void edit() }} onError={() => { setError('The picture cannot be shown.'); void ready() }}/>
     </div>}
     {shot.notices.length > 0 && !base && <div className="shot-notice" role="alert"><TriangleAlert size={16}/><span>{shot.notices.join('\n')}</span></div>}
     {notice && <div className="shot-notice" role="alert"><TriangleAlert size={16}/><span>{notice}</span><button aria-label="Dismiss notice" title="Dismiss" onClick={() => setNotice('')}><X size={14}/></button></div>}

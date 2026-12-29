@@ -36,3 +36,16 @@ test('answers in time keep the number at three', async () => {
   }
   thumbnails.close()
 })
+
+test('only a few are left waiting for Windows', async () => {
+  const answers: ((bytes: ArrayBuffer) => void)[] = []
+  const thumbnails = createThumbnails(() => new Promise((resolve) => answers.push(resolve)), 5)
+  for (let id = 1; id <= 20; id++) thumbnails.ask(String(id), id, () => {})
+  await wait(150)
+  // Three workers and eight that wait.
+  assert.equal(answers.length, 11)
+  answers[0](new ArrayBuffer(1))
+  await wait(5)
+  assert.equal(answers.length, 12)
+  thumbnails.close()
+})

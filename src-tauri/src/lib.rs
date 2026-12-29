@@ -20,7 +20,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use tauri::{AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
+use tauri::{window::Color, AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 const MAIN: &str = "main";
@@ -161,6 +161,10 @@ fn timestamp() -> String {
         .to_string()
 }
 
+/// The tone of the windows before their pages are drawn, as --bg and --panel in theme.css.
+pub const BACKGROUND: Color = Color(0xf3, 0xf4, 0xf5, 0xff);
+pub const PANEL: Color = Color(0xff, 0xff, 0xff, 0xff);
+
 pub fn run() {
     let in_tray = std::env::args().any(|argument| argument == startup::TRAY_ARGUMENT);
     if !shell::claim_instance(!in_tray) {
@@ -188,6 +192,9 @@ pub fn run() {
                     .map_err(|error| error.to_string())
             }) {
                 eprintln!("Capture previews may be unavailable: {error}");
+            }
+            if let Some(main) = app.get_webview_window(MAIN) {
+                shell::set_window_icon(&main);
             }
             if let Err(error) = menu::create(app.handle()) {
                 eprintln!("The capture menu is unavailable: {error}");
@@ -249,6 +256,7 @@ pub fn run() {
             history::history_list,
             history::history_close,
             history::history_thumbnail,
+            history::history_view,
             history::history_open,
             history::history_copy,
             history::history_reveal,

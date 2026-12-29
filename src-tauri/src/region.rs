@@ -9,7 +9,7 @@ use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tauri::{
     async_runtime::{channel, spawn_blocking, Receiver, Sender},
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, Theme, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
@@ -134,6 +134,7 @@ fn open_overlay(
         .resizable(false)
         .shadow(false)
         .visible(false)
+        .theme(Some(Theme::Light))
         .build()
         .map_err(|error| format!("Could not open the region overlay: {error}"))?;
     // The screen is captured again right after a scrolling selection.

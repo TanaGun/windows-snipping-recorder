@@ -1,5 +1,6 @@
 //! The font families installed in Windows, for text in the editor. Read with DirectWrite,
-//! whose family names are the ones the WebView draws with. Nothing is downloaded.
+//! whose family names are nearly always those the WebView draws with; the page leaves out the
+//! others (`components/editor/fonts.ts`). Nothing is downloaded.
 
 use serde::Serialize;
 use windows::{

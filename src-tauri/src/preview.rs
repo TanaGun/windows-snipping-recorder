@@ -17,8 +17,8 @@ use std::{
 
 use serde::Serialize;
 use tauri::{
-    ipc::Channel, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    ipc::Channel, AppHandle, Manager, PhysicalPosition, PhysicalSize, Theme, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use windows::{
     core::HSTRING,
@@ -77,6 +77,8 @@ pub struct Shot {
     height: u32,
     notices: Vec<String>,
     copied: bool,
+    /// The editor is wanted at once.
+    edit: bool,
 }
 
 /// What the page is told.
@@ -194,8 +196,12 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
         .min_inner_size(SMALLEST.0, SMALLEST.1)
         .visible(false)
         .focused(false)
+        // Light, whatever theme Windows has.
+        .theme(Some(Theme::Light))
+        .background_color(crate::BACKGROUND)
         .build()
         .map_err(|error| error.to_string())?;
+    shell::set_window_icon(&window);
     capture::disable_transitions(&window);
     // It is also hidden before every picture; this keeps it out of recordings.
     if let Ok(hwnd) = window.hwnd() {
@@ -589,12 +595,19 @@ pub fn show_preview(
         .checked(Path::new(&path), &captures_dir(&app)?)?;
     let (width, height) = image::image_dimensions(checked).map_err(|error| error.to_string())?;
     CAPTURES_SHOWN.fetch_add(1, Ordering::SeqCst);
-    hold(&app, path, (width, height), notices, copied);
+    hold(&app, path, (width, height), notices, copied, false);
     Ok(true)
 }
 
 /// Gives the page a picture. The window appears once it is there.
-fn hold(app: &AppHandle, path: String, size: (u32, u32), notices: Vec<String>, copied: bool) {
+fn hold(
+    app: &AppHandle,
+    path: String,
+    size: (u32, u32),
+    notices: Vec<String>,
+    copied: bool,
+    edit: bool,
+) {
     let id = {
         let mut preview = state();
         preview.last_id += 1;
@@ -606,6 +619,7 @@ fn hold(app: &AppHandle, path: String, size: (u32, u32), notices: Vec<String>, c
             height: size.1,
             notices,
             copied,
+            edit,
         });
         preview.pending = true;
         preview.dirty = false;
@@ -630,7 +644,12 @@ pub fn captures_shown() -> u64 {
 
 /// Shows a picture saved earlier, asked by the history. Unsaved edits of another picture
 /// are saved first, as before a new capture. Not for the main thread.
-pub fn open_saved(app: &AppHandle, path: &Path, wanted: impl Fn() -> bool) -> Result<(), String> {
+pub fn open_saved(
+    app: &AppHandle,
+    path: &Path,
+    edit: bool,
+    wanted: impl Fn() -> bool,
+) -> Result<(), String> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     // First, as Windows may keep this waiting, and what follows must be true afterwards.
     let size = image::image_dimensions(path)
@@ -703,7 +722,7 @@ pub fn open_saved(app: &AppHandle, path: &Path, wanted: impl Fn() -> bool) -> Re
     {
         BEFORE_CAPTURE.store(main.0 as isize, Ordering::SeqCst);
     }
-    hold(app, text, size, notices, false);
+    hold(app, text, size, notices, false, edit);
     Ok(())
 }
 
@@ -869,6 +888,7 @@ mod tests {
                 height: 10,
                 notices: Vec::new(),
                 copied: false,
+                edit: false,
             }),
             pending: false,
             last_id: 1,
