@@ -35,6 +35,7 @@ use windows::{
 };
 
 use crate::{
+    appearance::{self, Mode},
     captures_dir, default_recordings_dir, menu,
     names::{Kind, NameFormat, Time},
     shortcuts::{Hotkeys, Shortcut},
@@ -169,6 +170,8 @@ pub struct Options {
     pub tray_hint_shown: bool,
     /// The note about Print Screen and Snipping Tool was dismissed.
     pub print_screen_hint_shown: bool,
+    /// The colours of the windows.
+    pub appearance: Mode,
 }
 
 impl Default for Options {
@@ -181,6 +184,7 @@ impl Default for Options {
             name_format: NameFormat::default(),
             tray_hint_shown: false,
             print_screen_hint_shown: false,
+            appearance: Mode::default(),
         }
     }
 }
@@ -733,6 +737,21 @@ pub fn set_name_format(
     Ok(view(&app, &inner))
 }
 
+/// Saved first, so that the windows only show a mode that is in use.
+#[tauri::command]
+pub fn set_appearance(
+    app: AppHandle,
+    state: State<'_, SettingsState>,
+    appearance: Mode,
+) -> Result<View, String> {
+    SettingsState::change(&mut lock(&state.inner), |settings| {
+        settings.options.appearance = appearance
+    })?;
+    // Not under the lock, which `apply` takes.
+    appearance::apply(&app);
+    Ok(view(&app, &lock(&state.inner)))
+}
+
 /// Kept by Windows, not in the settings file.
 #[tauri::command]
 pub fn set_autostart(
@@ -991,6 +1010,27 @@ mod tests {
             Settings::parse(&changed.to_json().unwrap()).unwrap(),
             changed
         );
+    }
+
+    #[test]
+    fn an_unknown_or_missing_mode_is_light_and_loses_nothing() {
+        // As beta.9 wrote it.
+        let beta9 = br#"{"pictureFolder":"C:\\p","recordingFolder":"D:\\v",
+            "shortcuts":{"menu":"F9","region":null},"autoCopy":true,"showPreview":false,
+            "pauseOnLock":true,"keepInTray":false,"nameFormat":"compact",
+            "trayHintShown":true,"printScreenHintShown":true}"#;
+        let old = Settings::parse(beta9).unwrap();
+        assert_eq!(old.options.appearance, Mode::Light);
+        for value in [r#""sepia""#, "7", "null"] {
+            let mut text = String::from_utf8(beta9.to_vec()).unwrap();
+            text.insert_str(1, &format!(r#""appearance":{value},"#));
+            assert_eq!(Settings::parse(text.as_bytes()).unwrap(), old, "{value}");
+        }
+        let dark = Settings::parse(br#"{"appearance":"dark"}"#).unwrap();
+        assert_eq!(dark.options.appearance, Mode::Dark);
+        assert_eq!(Settings::parse(&dark.to_json().unwrap()).unwrap(), dark);
+        assert_eq!(old.picture_folder, Some(PathBuf::from("C:\\p")));
+        assert_eq!(text(&old, Action::Menu), Some("F9".into()));
     }
 
     #[test]

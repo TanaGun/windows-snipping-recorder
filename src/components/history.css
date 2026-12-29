@@ -46,6 +46,8 @@
 .step.on{right:12px}
 .step[aria-disabled=true]{opacity:.3;cursor:default}
 .big-play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:grid;place-items:center;width:72px;height:72px;padding:0;border-radius:50%;background:var(--badge);color:var(--white);border:2px solid var(--white)}
+/* In Dark the focus ring is white, and the picture behind may be too. */
+[data-theme=dark] .big-play:focus-visible{box-shadow:0 0 0 5px var(--mark-dark)}
 .history-foot{display:flex;align-items:center;gap:12px;padding:11px 14px;border-top:1px solid var(--line)}
 .history-about{flex:1;min-width:0}
 .history-about b,.history-about small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

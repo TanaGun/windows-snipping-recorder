@@ -3,10 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#f3f4f5" />
-    <meta name="color-scheme" content="light" />
-    <!-- Before the styles are there; the same as --bg in src/styles/theme.css. -->
-    <style>html { background: #f3f4f5 }</style>
+    <!-- The mode, before the first paint. Rust gives it to each window; the session storage
+         has a later choice, for a page that is loaded again. -->
+    <script>document.documentElement.dataset.theme = sessionStorage.getItem('sniprecord.theme') || window.__SNIP_THEME__ || 'light'</script>
+    <!-- Before the styles are there; the same as --bg of each mode in src/styles/theme.css. -->
+    <style>
+      html { background: #f3f4f5; color-scheme: light }
+      html[data-theme=grey] { background: #b4b9bf }
+      html[data-theme=dark] { background: #1f2123; color-scheme: dark }
+    </style>
     <title>SnipRecord — Local Windows Capture</title>
   </head>
   <body>

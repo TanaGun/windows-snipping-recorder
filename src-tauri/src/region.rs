@@ -9,12 +9,12 @@ use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 use tauri::{
     async_runtime::{channel, spawn_blocking, Receiver, Sender},
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, Theme, WebviewUrl, WebviewWindow,
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
 
 use crate::{
-    cache_dir,
+    appearance, cache_dir,
     capture::{
         begin_capture, disable_transitions, primary_display_image, save_image, scrolling_image,
         wait_until_gone, Area, CaptureResult, CaptureSession,
@@ -125,6 +125,7 @@ fn open_overlay(
     size: (u32, u32),
     events: Sender<OverlayEvent>,
 ) -> Result<(), String> {
+    let mode = appearance::mode(app);
     let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("index.html".into()))
         .title("SnipRecord region")
         .initialization_script("window.__SNIP_VIEW__ = 'region'")
@@ -134,7 +135,9 @@ fn open_overlay(
         .resizable(false)
         .shadow(false)
         .visible(false)
-        .theme(Some(Theme::Light))
+        .initialization_script(mode.script())
+        .theme(Some(mode.window_theme()))
+        .background_color(mode.background())
         .build()
         .map_err(|error| format!("Could not open the region overlay: {error}"))?;
     // The screen is captured again right after a scrolling selection.

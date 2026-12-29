@@ -8,8 +8,8 @@ use std::sync::{
 
 use serde::Serialize;
 use tauri::{
-    ipc::Channel, AppHandle, LogicalSize, Manager, PhysicalPosition, Theme, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    ipc::Channel, AppHandle, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use windows::Win32::{
     Foundation::HWND,
@@ -20,7 +20,7 @@ use windows::Win32::{
 };
 
 use crate::{
-    capture, recording,
+    appearance, capture, recording,
     settings::{Action, SettingsState},
 };
 
@@ -39,6 +39,7 @@ pub struct MenuState {
 }
 
 pub fn create(app: &AppHandle) -> Result<(), String> {
+    let mode = appearance::mode(app);
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("SnipRecord capture menu")
         .initialization_script("window.__SNIP_VIEW__ = 'menu'")
@@ -51,8 +52,9 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
         .shadow(false)
         .visible(false)
         .focused(false)
-        .theme(Some(Theme::Light))
-        .background_color(crate::PANEL)
+        .initialization_script(mode.script())
+        .theme(Some(mode.window_theme()))
+        .background_color(mode.panel())
         .build()
         .map_err(|error| error.to_string())?;
     capture::disable_transitions(&window);

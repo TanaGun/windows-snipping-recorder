@@ -1,3 +1,4 @@
+mod appearance;
 pub mod audio;
 mod capture;
 mod editing;
@@ -20,7 +21,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use tauri::{window::Color, AppHandle, Manager, RunEvent, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 const MAIN: &str = "main";
@@ -161,9 +162,24 @@ fn timestamp() -> String {
         .to_string()
 }
 
-/// The tone of the windows before their pages are drawn, as --bg and --panel in theme.css.
-pub const BACKGROUND: Color = Color(0xf3, 0xf4, 0xf5, 0xff);
-pub const PANEL: Color = Color(0xff, 0xff, 0xff, 0xff);
+/// The main window, made here and not from the configuration alone, because it must have
+/// its colour mode from the start. Settings that cannot be read give Light.
+fn create_main(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == MAIN)
+        .ok_or("The main window is not configured.")?;
+    let mode = appearance::mode(app);
+    WebviewWindowBuilder::from_config(app, config)?
+        .theme(Some(mode.window_theme()))
+        .background_color(mode.background())
+        .initialization_script(mode.script())
+        .build()?;
+    Ok(())
+}
 
 pub fn run() {
     let in_tray = std::env::args().any(|argument| argument == startup::TRAY_ARGUMENT);
@@ -184,6 +200,7 @@ pub fn run() {
         })
         .setup(move |app| {
             app.manage(settings::SettingsState::new(app.handle()));
+            create_main(app.handle())?;
             // The configured scope only covers Pictures; this also covers the app data
             // fallback. A failure only affects previews, so it does not stop startup.
             if let Err(error) = captures_dir(app.handle()).and_then(|captures| {
@@ -237,6 +254,7 @@ pub fn run() {
             settings::listen_shortcuts,
             settings::set_option,
             settings::set_name_format,
+            settings::set_appearance,
             settings::set_autostart,
             menu::menu_listen,
             menu::menu_choose,

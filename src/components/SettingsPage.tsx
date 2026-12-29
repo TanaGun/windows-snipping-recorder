@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, FolderOpen, Image, TriangleAlert, Video } from 'lucide-react'
+import { ArrowLeft, Check, FolderOpen, Image, TriangleAlert, Video } from 'lucide-react'
 
 export type ShortcutAction = 'menu' | 'region' | 'window' | 'fullScreen' | 'scrolling' | 'recording'
 export type Folder = 'pictures' | 'recordings'
+export type Appearance = 'light' | 'grey' | 'dark'
 type FolderSetting = { path: string; isDefault: boolean }
 export type ShortcutSetting = {
   action: ShortcutAction
@@ -26,6 +27,7 @@ export type Settings = {
     keepInTray: boolean
     nameFormat: string
     printScreenHintShown: boolean
+    appearance: Appearance
   }
   nameFormats: { value: string; example: string }[]
   autostart: { on: boolean; note: string | null }
@@ -48,6 +50,8 @@ function Switch({ title, help, on, onToggle }: { title: string; help: string; on
     <p className="key-note">{help}</p>
   </div>
 }
+
+const appearances: [Appearance, string][] = [['light', 'Light'], ['grey', 'Grey'], ['dark', 'Dark']]
 
 const folders: { folder: Folder; title: string; icon: typeof Image }[] = [
   { folder: 'pictures', title: 'Pictures folder (screenshots)', icon: Image },
@@ -170,6 +174,18 @@ export function SettingsPage({ settings, onChange, onError, dialogOpen, onBack, 
               <button className="plain-button" aria-label={`Use default: ${title}`} disabled={choosing || settings[folder].isDefault} onClick={() => setFolder(folder, null)}>Use default</button>
             </div>
           </div>)}
+        </div>
+      </section>
+      <section className="settings-card appearance">
+        <h2 id="appearance-title">Appearance</h2>
+        <div className="modes" role="radiogroup" aria-labelledby="appearance-title">
+          {appearances.map(([value, name]) => <label key={value} className="mode">
+            <input type="radio" name="appearance" value={value} checked={settings.options.appearance === value} onChange={() => void change('Setting not changed', 'set_appearance', { appearance: value })}/>
+            {/* In the colours of its own mode. */}
+            <span className="mode-sample" data-theme={value} aria-hidden="true"><i>Aa</i><i/></span>
+            <b>{name}</b>
+            <Check className="mode-check" size={15} aria-hidden="true"/>
+          </label>)}
         </div>
       </section>
       <div className="settings-column">
