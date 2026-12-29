@@ -93,10 +93,12 @@ impl SavedPictures {
     }
 
     pub(crate) fn add(&self, path: &Path) {
+        // Before the lock: Windows may keep a file waiting.
+        let identity = Self::identity(path);
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(Self::identity(path));
+            .insert(identity);
     }
 
     /// Canonical form of `path`, if it was saved in this session or lies in `captures`.
@@ -1256,9 +1258,18 @@ pub fn copy_capture_to_clipboard(app: AppHandle, path: String) -> Result<(), Str
     let path = app
         .state::<SavedPictures>()
         .checked(Path::new(&path), &captures_dir(&app)?)?;
-    let decoded = image::open(&path)
+    copy_file(&path, || true)
+}
+
+/// Puts the picture in `path` on the clipboard, as the Copy buttons do.
+/// `wanted` is asked after the file is read, which Windows may keep waiting.
+pub(crate) fn copy_file(path: &Path, wanted: impl Fn() -> bool) -> Result<(), String> {
+    let decoded = image::open(path)
         .map_err(|error| error.to_string())?
         .to_rgba8();
+    if !wanted() {
+        return Err("Something else was copied, or asked to be, meanwhile. That is kept.".into());
+    }
     let (width, height) = decoded.dimensions();
     let bytes = std::borrow::Cow::Owned(decoded.into_raw());
     set_clipboard(width, height, bytes, false)

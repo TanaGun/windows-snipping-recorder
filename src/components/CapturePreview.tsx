@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { Channel, convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { Check, Copy, Download, FolderOpen, OctagonX, Pencil, Save, TriangleAlert, X } from 'lucide-react'
 import { EditorSheet, type SheetHandle } from './editor/EditorSheet'
-import { cropOf, current, colors, type Op, type Tool } from './editor/paint'
+import * as steps from './editor/history'
+import { cropOf, colors, highlightWidths, textSizes, widths, type Op, type Shape, type Tool } from './editor/paint'
 import { render } from './editor/render'
-import { Toolbar } from './editor/Toolbar'
+import { Toolbar, type FontFamily } from './editor/Toolbar'
 import './editor/editor.css'
 
 type Shot = { id: number; path: string; width: number; height: number; notices: string[]; copied: boolean }
@@ -20,6 +21,16 @@ type Saved = { path: string; message: string }
 // Larger pictures are not edited: drawing them takes too much memory.
 const maxPixels = 50_000_000
 const maxSide = 32_767
+const fontKey = 'sniprecord.textFont'
+const nudges: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
+
+/** Which of thin, medium and thick a shape has; a cover has none. */
+const levelOf = (shape: Shape) => shape.tool === 'hide' ? -1
+  : shape.tool === 'text' ? textSizes.indexOf(shape.size)
+  : (shape.tool === 'highlight' ? highlightWidths : widths).indexOf(shape.width)
+const atLevel = (shape: Shape, level: number): Shape => shape.tool === 'hide' ? shape
+  : shape.tool === 'text' ? { ...shape, size: textSizes[level] }
+  : { ...shape, width: (shape.tool === 'highlight' ? highlightWidths : widths)[level] }
 
 export function CapturePreview() {
   // Null while hidden, so that the picture's memory is released.
@@ -38,9 +49,19 @@ export function CapturePreview() {
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'F5' || (event.ctrlKey && ['KeyR', 'KeyP', 'KeyS'].includes(event.code))) event.preventDefault()
     }
+    // Ctrl and the wheel, and Ctrl+0, are for the picture, never for the page.
+    const wheel = (event: WheelEvent) => { if (event.ctrlKey) event.preventDefault() }
+    const zoomKeys = (event: KeyboardEvent) => { if (event.ctrlKey && ['Digit0', 'Numpad0', 'Equal', 'Minus'].includes(event.code)) event.preventDefault() }
     window.addEventListener('contextmenu', block)
     window.addEventListener('keydown', keys)
-    return () => { window.removeEventListener('contextmenu', block); window.removeEventListener('keydown', keys) }
+    window.addEventListener('keydown', zoomKeys)
+    window.addEventListener('wheel', wheel, { passive: false })
+    return () => {
+      window.removeEventListener('contextmenu', block)
+      window.removeEventListener('keydown', keys)
+      window.removeEventListener('keydown', zoomKeys)
+      window.removeEventListener('wheel', wheel)
+    }
   }, [])
 
   // A new picture starts without the messages of the one before.
@@ -64,21 +85,27 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
   const [base, setBase] = useState<ImageBitmap | null>(null)
   const opening = useRef(false)
   // Kept in refs, so that a command of Rust sees the latest at once.
-  const history = useRef<{ done: Op[]; undone: Op[]; saved: Op[] }>({ done: [], undone: [], saved: [] })
+  const history = useRef(steps.start)
+  const savedOps = useRef<Op[]>([])
   const pending = useRef(false)
   const [, setVersion] = useState(0)
   const [tool, setTool] = useState<Tool | null>('pen')
   const [color, setColor] = useState<string>(colors[0][1])
   const [level, setLevel] = useState(1)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [zoom, setZoom] = useState({ ratio: 1, fit: true })
+  const [families, setFamilies] = useState<FontFamily[]>([])
+  // The font chosen last. One that is gone counts as the default.
+  const [chosenFont, setChosenFont] = useState(() => localStorage.getItem(fontKey) ?? '')
+  const family = families.some(({ name }) => name === chosenFont) ? chosenFont : ''
   const sheet = useRef<SheetHandle>(null)
 
-  const ops = current(history.current.done)
+  const ops = history.current.now
+  const shapeOf = (list: Op[]) => list.find((op): op is Shape => op.id === selectedId && op.tool !== 'crop')
+  const selected = tool === 'select' ? shapeOf(ops) : undefined
   const tooLarge = shot.width * shot.height > maxPixels ? 'over 50 million pixels'
     : shot.width > maxSide || shot.height > maxSide ? `a side over ${maxSide} pixels` : ''
-  const unsaved = () => {
-    const now = current(history.current.done), { saved } = history.current
-    return pending.current || (now.length > 0 && (now.length !== saved.length || now.some((op, i) => op !== saved[i])))
-  }
+  const unsaved = () => pending.current || steps.unsaved(history.current.now, savedOps.current)
 
   // Rust must know before the next capture or Quit.
   const reported = useRef(false)
@@ -95,19 +122,31 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
     setCopied(false)
     report()
   }
-  const add = (op: Op) => {
-    history.current.done = [...history.current.done, op]
-    history.current.undone = []
+  const apply = (now: Op[], merge = false) => {
+    history.current = steps.change(history.current, now, merge)
     changed()
   }
+  const add = (op: Op) => apply([...history.current.now, op])
+  const replace = (shape: Shape, merge = false) => apply(history.current.now.map((op) => op.id === shape.id ? shape : op), merge)
+  const remove = (id: number) => apply(history.current.now.filter((op) => op.id !== id))
   const step = (back: boolean) => {
     sheet.current?.finish()
-    const { done, undone } = history.current
-    const op = (back ? done : undone).at(-1)
-    if (!op) return
-    history.current.done = back ? done.slice(0, -1) : [...done, op]
-    history.current.undone = back ? [...undone, op] : undone.slice(0, -1)
+    const next = (back ? steps.undo : steps.redo)(history.current)
+    if (next === history.current) return
+    history.current = next
     changed()
+  }
+  /** A colour, size or font for what is selected: one step, if it changes anything. */
+  const restyle = (change: (shape: Shape) => Shape) => {
+    const shape = tool === 'select' ? shapeOf(history.current.now) : undefined
+    if (!shape) return
+    const next = change(shape)
+    if (JSON.stringify(next) !== JSON.stringify(shape)) replace(next)
+  }
+  const chooseFont = (name: string) => {
+    setChosenFont(name)
+    localStorage.setItem(fontKey, name)
+    restyle((shape) => shape.tool === 'text' ? { ...shape, family: name } : shape)
   }
 
   // The window appears once the picture is there, or cannot be.
@@ -130,6 +169,8 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
       const picture = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none' })
       if (picture.width !== shot.width || picture.height !== shot.height) throw new Error('the file has changed')
       await invoke('preview_edit')
+      // Without the list there is still the default font.
+      setFamilies(await invoke<FontFamily[]>('list_fonts').catch(() => []))
       setBase(picture)
     } catch (error) {
       setError(`The picture cannot be edited: ${String(error)}`)
@@ -141,7 +182,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
 
   /** The edits as they are now, ready to send. */
   const rendered = async (flush = false): Promise<{ now: Op[]; body: Uint8Array; headers: Record<string, string> }> => {
-    const now = current(history.current.done)
+    const now = history.current.now
     if (!base || !now.length) return { now, body: new Uint8Array(), headers: { 'x-id': String(shot.id) } }
     const { png, width, height } = await render(base, now)
     return {
@@ -154,7 +195,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
     }
   }
   const wasSaved = (saved: Saved, now: Op[]) => {
-    history.current.saved = now
+    savedOps.current = now
     setSavedFile(saved)
     setHideSaved(false)
     changed()
@@ -179,7 +220,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
   const save = () => {
     sheet.current?.finish()
     const done = run('Not saved', async () => {
-      if (!current(history.current.done).length) {
+      if (!history.current.now.length) {
         setNotice('There are no edits to save. The picture is already saved.')
         return true
       }
@@ -208,7 +249,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
       try {
         if (base) {
           // Unedited too, as the file may have been replaced meanwhile.
-          const { png, width, height } = await render(base, current(history.current.done))
+          const { png, width, height } = await render(base, history.current.now)
           await invoke('copy_edited', png, { headers: { 'x-id': String(shot.id), 'x-width': String(width), 'x-height': String(height) } })
         } else await invoke('copy_capture_to_clipboard', { path: shot.path })
         setCopied(true)
@@ -254,21 +295,36 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
     // The IME has its own keys.
     if (event.isComposing || event.keyCode === 229) return
     const control = event.ctrlKey && !event.altKey
-    const typing = event.target instanceof HTMLTextAreaElement
+    const bare = !event.ctrlKey && !event.altKey && !event.metaKey
+    // In the text box and the font list the other keys are theirs.
+    const typing = event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLSelectElement
     if (asking) {
       if (event.key === 'Escape' && !event.repeat) setAsking(false)
       return
     }
     if (control && !event.shiftKey && event.code === 'KeyS') {
       if (base && !event.repeat) void save()
-    } else if (typing) return
+    } else if (base && control && (event.code === 'Digit0' || event.code === 'Numpad0')) sheet.current?.zoom('fit')
+    else if (typing) return
     else if (base && control && event.code === 'KeyZ') step(!event.shiftKey)
     else if (base && control && !event.shiftKey && event.code === 'KeyY') step(false)
+    else if (selected && bare && event.key in nudges) {
+      const [x, y] = nudges[event.key], far = event.shiftKey ? 10 : 1
+      sheet.current?.nudge(x * far, y * far, event.repeat)
+    }
     // A held Esc, as after stopping a scrolling capture, does not close what just appeared.
     else if (event.repeat) return
+    else if (selected && bare && event.key === 'Delete') {
+      sheet.current?.finish()
+      remove(selected.id)
+      setSelectedId(null)
+    }
+    // Enter on a button presses the button.
+    else if (selected?.tool === 'text' && bare && event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) sheet.current?.retype()
     else if (event.key === 'Escape') {
       if (!base) close()
-      else if (sheet.current?.cancel()) { /* The stroke in progress only. */ }
+      else if (sheet.current?.cancel()) { /* The stroke or move in progress only. */ }
+      else if (selected) setSelectedId(null)
       else if (tool) { sheet.current?.finish(); setTool(null) }
       else leave()
     } else if (control && !event.shiftKey && event.code === 'KeyC') void copy()
@@ -289,12 +345,20 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
 
   return <div className="capture-preview">
     {base ? <>
-      <Toolbar inert={asking} tool={tool} color={color} level={level}
-        canUndo={history.current.done.length > 0} canRedo={history.current.undone.length > 0} canDiscard={ops.length > 0}
-        onTool={(next) => { sheet.current?.finish(); setTool(next) }} onColor={setColor} onLevel={setLevel}
+      <Toolbar inert={asking} tool={tool}
+        color={selected?.color ?? color} level={selected ? levelOf(selected) : level}
+        family={selected?.tool === 'text' ? selected.family : family} families={families}
+        showFonts={tool === 'text' || selected?.tool === 'text'} zoom={zoom}
+        canUndo={history.current.past.length > 0} canRedo={history.current.next.length > 0} canDiscard={ops.length > 0}
+        onTool={(next) => { sheet.current?.finish(); setTool(next); setSelectedId(null) }}
+        onColor={(next) => { setColor(next); restyle((shape) => ({ ...shape, color: next })) }}
+        onLevel={(next) => { setLevel(next); restyle((shape) => atLevel(shape, next)) }}
+        onFamily={chooseFont} onZoom={(to) => sheet.current?.zoom(to)}
         onUndo={() => step(true)} onRedo={() => step(false)}
-        onDiscard={() => { sheet.current?.finish(); add({ tool: 'clear' }) }}/>
-      <EditorSheet ref={sheet} picture={base} ops={ops} tool={tool} color={color} level={level} onAdd={add}
+        onDiscard={() => { sheet.current?.finish(); setSelectedId(null); apply([]) }}/>
+      <EditorSheet ref={sheet} picture={base} ops={ops} tool={tool} color={color} level={level} family={family} selected={selected}
+        onAdd={add} onReplace={replace} onRemove={remove} onSelect={setSelectedId}
+        onZoom={(ratio, fit) => setZoom((now) => now.ratio === ratio && now.fit === fit ? now : { ratio, fit })}
         onPending={(value) => { pending.current = value; setVersion((version) => version + 1); report() }}/>
     </> : <div className="shot-frame">
       {/* One picture pixel to one screen pixel at most, so a small picture is not enlarged. */}
@@ -325,7 +389,7 @@ function Picture({ shot, command }: { shot: Shot; command: React.RefObject<(comm
           <button className="copy-button" autoFocus disabled={saving} onClick={async () => {
             setAsking(false)
             // With something hidden, the window stays to say where the original is.
-            const hidden = current(history.current.done).some((op) => op.tool === 'hide')
+            const hidden = history.current.now.some((op) => op.tool === 'hide')
             if (await save() && !hidden) close()
           }}>Save</button>
           <button className="plain-button" onClick={close}>Discard</button>

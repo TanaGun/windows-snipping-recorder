@@ -8,7 +8,7 @@
 use std::{
     path::Path,
     sync::{
-        atomic::{AtomicIsize, Ordering},
+        atomic::{AtomicIsize, AtomicU64, Ordering},
         Condvar, Mutex, MutexGuard, PoisonError,
     },
     thread,
@@ -37,7 +37,7 @@ use windows::{
 
 use crate::{
     capture::{self, SavedPictures},
-    captures_dir,
+    captures_dir, editing,
     settings::{on_shell_thread, SettingsState},
     shell, MAIN,
 };
@@ -53,9 +53,9 @@ const NOTICE_HEIGHT: f64 = 48.0;
 const READY_TIMEOUT: Duration = Duration::from_millis(1500);
 /// The window is made at least this large for editing, in logical pixels.
 const EDITING: (f64, f64) = (760.0, 600.0);
-/// The width of a scrollbar with a little to spare, and the height of the row of tools.
+/// The width of a scrollbar with a little to spare, and the height of the two rows of tools.
 const SCROLLBAR: f64 = 22.0;
-const TOOLS_HEIGHT: f64 = 40.0;
+const TOOLS_HEIGHT: f64 = 72.0;
 /// The longest wait for the page to save its edits.
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Time the next preview has to say how saving went, before a notification does.
@@ -588,6 +588,13 @@ pub fn show_preview(
         .state::<SavedPictures>()
         .checked(Path::new(&path), &captures_dir(&app)?)?;
     let (width, height) = image::image_dimensions(checked).map_err(|error| error.to_string())?;
+    CAPTURES_SHOWN.fetch_add(1, Ordering::SeqCst);
+    hold(&app, path, (width, height), notices, copied);
+    Ok(true)
+}
+
+/// Gives the page a picture. The window appears once it is there.
+fn hold(app: &AppHandle, path: String, size: (u32, u32), notices: Vec<String>, copied: bool) {
     let id = {
         let mut preview = state();
         preview.last_id += 1;
@@ -595,8 +602,8 @@ pub fn show_preview(
         preview.shot = Some(Shot {
             id,
             path,
-            width,
-            height,
+            width: size.0,
+            height: size.1,
             notices,
             copied,
         });
@@ -606,12 +613,98 @@ pub fn show_preview(
         preview.send();
         id
     };
+    let app = app.clone();
     thread::spawn(move || {
         thread::sleep(READY_TIMEOUT);
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || appear(&handle, id));
     });
-    Ok(true)
+}
+
+/// Counts the captures the preview has been given.
+static CAPTURES_SHOWN: AtomicU64 = AtomicU64::new(0);
+
+pub fn captures_shown() -> u64 {
+    CAPTURES_SHOWN.load(Ordering::SeqCst)
+}
+
+/// Shows a picture saved earlier, asked by the history. Unsaved edits of another picture
+/// are saved first, as before a new capture. Not for the main thread.
+pub fn open_saved(app: &AppHandle, path: &Path, wanted: impl Fn() -> bool) -> Result<(), String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // First, as Windows may keep this waiting, and what follows must be true afterwards.
+    let size = image::image_dimensions(path)
+        .map_err(|error| format!("{name} cannot be opened: {error}"))?;
+    // One at a time, so that an older one cannot finish after a newer one.
+    static OPENING: Mutex<()> = Mutex::new(());
+    let _opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !wanted() {
+        return Err("Another picture was asked for or captured meanwhile.".into());
+    }
+    if app.get_webview_window(LABEL).is_none() {
+        return Err("The preview window is unavailable.".into());
+    }
+    if capture::active() {
+        return Err("A picture is being taken. Try again afterwards.".into());
+    }
+    if editing::dialog_open() {
+        return Err("Close the Save as window of SnipRecord first.".into());
+    }
+    let text = path.to_string_lossy().into_owned();
+    let mut notices = Vec::new();
+    // Found before the preview is locked, which the main thread needs: Windows may wait.
+    let shown = {
+        let preview = state();
+        preview
+            .shot
+            .as_ref()
+            .filter(|_| preview.unsaved())
+            .map(|shot| shot.path.clone())
+    };
+    let same = shown.filter(|shown| {
+        matches!(
+            (Path::new(shown).canonicalize(), path.canonicalize()),
+            (Ok(one), Ok(other)) if one == other
+        )
+    });
+    let unsaved = {
+        let mut preview = state();
+        if preview.unsaved() {
+            // It is the one being edited: that is shown as it is.
+            if same.is_some() && preview.shot.as_ref().map(|shot| &shot.path) == same.as_ref() {
+                drop(preview);
+                present(app);
+                return Ok(());
+            }
+            preview.flush();
+        }
+        preview.unsaved()
+    };
+    if unsaved {
+        let outcome = wait_for_answer();
+        // Whoever took the answer, edits that are still here were not saved.
+        if state().unsaved() {
+            let reason = outcome
+                .and_then(|outcome| outcome.result.err())
+                .unwrap_or_else(|| "the preview window says why".into());
+            present(app);
+            return Err(failure(&reason));
+        }
+        notices.extend(outcome.and_then(|outcome| outcome.result.ok()));
+    }
+    app.asset_protocol_scope()
+        .allow_file(path)
+        .map_err(|error| format!("{name} cannot be shown: {error}"))?;
+    app.state::<SavedPictures>().add(path);
+    // Closing the preview gives the history its place back.
+    if let Some(main) = app
+        .get_webview_window(MAIN)
+        .and_then(|main| main.hwnd().ok())
+    {
+        BEFORE_CAPTURE.store(main.0 as isize, Ordering::SeqCst);
+    }
+    hold(app, text, size, notices, false);
+    Ok(())
 }
 
 /// The page of the preview asks to be told of each picture.
@@ -728,7 +821,12 @@ pub fn preview_edit(window: WebviewWindow) {
 pub fn reveal_capture(app: AppHandle, path: String) -> Result<(), String> {
     app.state::<SavedPictures>()
         .checked(Path::new(&path), &captures_dir(&app)?)?;
-    let target = HSTRING::from(path.as_str());
+    reveal(Path::new(&path))
+}
+
+/// Opens the folder of `path` with the file selected. Not for the main thread.
+pub(crate) fn reveal(path: &Path) -> Result<(), String> {
+    let target = HSTRING::from(path.as_os_str());
     on_shell_thread(move || {
         // SAFETY: the path is terminated, and the list made from it is freed here.
         unsafe {
