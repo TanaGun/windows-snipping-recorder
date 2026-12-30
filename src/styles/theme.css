@@ -1,7 +1,11 @@
-/* The colours of SnipRecord, all of them. Change the tone here; tests/theme.test.ts checks that
-   text and controls stay easy to see. The colours that are drawn into pictures are not here:
-   they are in components/editor/paint.ts. */
-:root {
+/* The colours of SnipRecord, all of them: one block for each mode, with the same names, and
+   one for what no mode changes. tests/theme.test.ts checks that text and controls stay easy
+   to see in every mode. The colours that are drawn into pictures are not here: they are in
+   components/editor/paint.ts. The page has data-theme on <html>; so has each sample of the
+   settings page, which therefore shows its own colours. */
+
+/* Light, the default. */
+:root, [data-theme=light] {
   color-scheme: light;
 
   /* Surfaces, from the back to the front. */
@@ -40,11 +44,94 @@
   --green-bg: #e6f5ed;
   --green-text: #17603f;
 
-  /* Over pictures and the screen, which can have any colour: these do not follow the tone. */
+  --shade: #00000022; /* shadows */
+}
+
+/* Grey: dark text on medium grey. */
+[data-theme=grey] {
+  color-scheme: light;
+  /* The scroll bars of the light scheme are nearly white. */
+  scrollbar-color: var(--control) var(--well);
+
+  --bg: #b4b9bf;
+  --well: #c3c8cd;
+  --panel: #d7dade;
+  --raised: #e4e6e9;
+  --hover: #cbcfd4;
+  --on: #adb3ba;
+
+  --line: #a0a6ad;
+  --control: #5a5f66;
+
+  --text: #141619;
+  --soft: #26292d;
+  --muted: #33373c;
+
+  --accent: #26292d;
+  --ink: #ffffff;
+  --focus: #141619;
+
+  --red: #b02833;
+  --red-strong: #8a1520;
+  --red-text: #8c1822;
+  --red-ink: #ffffff;
+  --red-bg: #fdecee;
+  --red-soft: #6d0d16;
+  --amber: #a86f0c;
+  --amber-bg: #fff4db;
+  --amber-text: #664400;
+  --green: #1f7a52;
+  --green-mark: #17603f;
+  --green-bg: #e6f5ed;
+  --green-text: #17603f;
+
+  --shade: #0000003d;
+}
+
+/* Dark: light text on dark grey. */
+[data-theme=dark] {
+  color-scheme: dark;
+
+  --bg: #1f2123;
+  --well: #191b1d;
+  --panel: #2b2e31;
+  --raised: #363a3e;
+  --hover: #3f4348;
+  --on: #4d5258;
+
+  --line: #44484d;
+  --control: #8f949b;
+
+  --text: #f3f4f5;
+  --soft: #dfe2e5;
+  --muted: #c9cdd2;
+
+  --accent: #e4e6e9;
+  --ink: #1a1c1f;
+  --focus: #ffffff;
+
+  --red: #d4404b;
+  --red-strong: #b02833;
+  --red-text: #ff9aa2;
+  --red-ink: #ffffff;
+  --red-bg: #3a1c20;
+  --red-soft: #ffc2c7;
+  --amber: #d99a2b;
+  --amber-bg: #3a2d14;
+  --amber-text: #ffdc9a;
+  --green: #4fb888;
+  --green-mark: #5cc795;
+  --green-bg: #17352a;
+  --green-text: #a5e6c8;
+
+  --shade: #00000066;
+}
+
+/* Over pictures and the screen, which can have any colour: these do not follow the mode. */
+:root {
   --white: #fff;
   --black: #000;
   --mark-dark: #111214; /* with --white, the marks of a selection */
-  --shade: #00000022;
   --badge: #000b;
   --scrim: #1f212466;
   --dim: #0000004d;

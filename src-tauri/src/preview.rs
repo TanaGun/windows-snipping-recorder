@@ -17,8 +17,8 @@ use std::{
 
 use serde::Serialize;
 use tauri::{
-    ipc::Channel, AppHandle, Manager, PhysicalPosition, PhysicalSize, Theme, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    ipc::Channel, AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use windows::{
     core::HSTRING,
@@ -36,6 +36,7 @@ use windows::{
 };
 
 use crate::{
+    appearance,
     capture::{self, SavedPictures},
     captures_dir, editing,
     settings::{on_shell_thread, SettingsState},
@@ -189,6 +190,7 @@ impl Preview {
 }
 
 pub fn create(app: &AppHandle) -> Result<(), String> {
+    let mode = appearance::mode(app);
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("SnipRecord preview")
         .initialization_script("window.__SNIP_VIEW__ = 'preview'")
@@ -196,9 +198,10 @@ pub fn create(app: &AppHandle) -> Result<(), String> {
         .min_inner_size(SMALLEST.0, SMALLEST.1)
         .visible(false)
         .focused(false)
-        // Light, whatever theme Windows has.
-        .theme(Some(Theme::Light))
-        .background_color(crate::BACKGROUND)
+        .initialization_script(mode.script())
+        // Of the chosen mode, whatever theme Windows has.
+        .theme(Some(mode.window_theme()))
+        .background_color(mode.background())
         .build()
         .map_err(|error| error.to_string())?;
     shell::set_window_icon(&window);
